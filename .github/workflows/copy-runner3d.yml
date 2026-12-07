@@ -1,5 +1,5 @@
 
-name: Copy runner3d from test1
+name: Copy entire js folder from test1
 
 on:
   workflow_dispatch:
@@ -17,23 +17,22 @@ jobs:
         with:
           ref: main
 
-      - name: Get source repository
+      - name: Clone test1
         run: |
           git clone --depth 1 --branch main \
             https://github.com/ammarp0k9-netizen/test1.git _source_repo
 
-      - name: Copy runner3d folder
-        shell: bash
+      - name: Copy entire js folder
         run: |
           set -euo pipefail
 
-          test -d "_source_repo/js/runner3d" || {
-            echo "Folder js/runner3d not found!"
+          test -d "_source_repo/js" || {
+            echo "Source js folder not found!"
             exit 1
           }
 
           mkdir -p js
-          cp -a "_source_repo/js/runner3d" js/
+          cp -a _source_repo/js/. js/
 
           rm -rf _source_repo
 
@@ -42,12 +41,12 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add js/runner3d
+          git add js
 
           if git diff --cached --quiet; then
             echo "No changes to commit"
             exit 0
           fi
 
-          git commit -m "Copy runner3d from test1"
+          git commit -m "Copy entire js folder from test1"
           git push origin HEAD:main
