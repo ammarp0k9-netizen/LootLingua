@@ -87,13 +87,18 @@
     content="#090c0f"
   >
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-  <link rel="stylesheet" href="style.css?v=quiz-classification-1">
+  <link rel="stylesheet" href="style.css?v=sync-repair-1">
   <link rel="stylesheet" href="entry-experience.css?v=20261104-world-guide-4">
+  <link rel="stylesheet" href="gate-lesson.css?v=flow-1">
   <link rel="stylesheet" href="motivation.css?v=20261106-motivation-1">
   <link rel="stylesheet" href="glass-theme.css?v=20261106-materials-1">
   <link rel="stylesheet" href="saved-guest.css?v=full-merge-1">
+  <link rel="stylesheet" href="responsive-layout.css?v=dictionary-controls-1">
+<link rel="stylesheet" href="visual-finish.css?v=identity-1">
+<link rel="stylesheet" href="profile-identity.css?v=identity-1">
 </head>
 <body class="legend-dock-visible">
+<div class="viewport-edges" aria-hidden="true"></div>
 
 <!-- Present before the application shell so first paint is always a loading state. -->
 <div id="smartLoadingOverlay" class="smart-loading-overlay visible" role="status" aria-live="polite" aria-label="جارٍ التحميل...">
@@ -171,6 +176,11 @@
     </button>
   </div>
 </header>
+<aside id="syncStatusBar" class="sync-status-bar" aria-live="polite" hidden>
+  <i class="fa-solid fa-cloud" aria-hidden="true"></i>
+  <div><strong data-sync-title></strong><span data-sync-copy></span></div>
+  <button type="button" aria-label="إغلاق حالة المزامنة" hidden>×</button>
+</aside>
 
 <!-- ── Sidebar (مخفي — للتوافق مع الكود القديم) ── -->
 <div id="sidebar" class="sidebar sidebar-legacy-hidden" aria-hidden="true">
@@ -217,6 +227,10 @@
   </button>
 
   <!-- بطاقة الإضافة (تُخفى عند قواميس الألعاب) -->
+  <div class="dictionary-layout">
+  <div class="dictionary-workspace">
+  <div class="dictionary-workspace-scroll">
+  <div class="dictionary-workspace-content">
   <div class="card-box" id="personalControls">
     <div id="normalSearchZone" class="search-zone" data-search-type="normal">
       <div class="search-zone-inner dictionary-search-row">
@@ -234,6 +248,7 @@
       <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
       <span class="sr-only">إظهار الحقول الإضافية</span>
     </button>
+    <button type="button" id="dictionaryCancelEdit" class="entry-secondary" onclick="cancelDictionaryEdit()" hidden>إلغاء التعديل</button>
     <div id="suggestionsBox">
       <p id="suggestionsHeading" style="font-size:13px; color:var(--accent); font-weight:bold; margin:0; padding:10px 14px 4px;">اختر المعنى الأنسب</p>
       <div id="suggestionsList"></div>
@@ -259,6 +274,43 @@
       </div>
     </div>
   </div>
+
+  <div id="dictionaryDetailSlot" class="dictionary-detail-slot">
+    <section id="dictionaryWordDetail" class="card-box dictionary-detail" aria-labelledby="dictionaryDetailTitle" hidden></section>
+  </div>
+  <section id="dictionaryQuickStats" class="card-box dictionary-quick-stats" aria-labelledby="dictionaryQuickStatsTitle" hidden>
+    <h2 id="dictionaryQuickStatsTitle">إحصائيات سريعة</h2>
+    <dl>
+      <div><dt><i class="fa-solid fa-book" aria-hidden="true"></i> كلمة محفوظة</dt><dd id="dictionaryStatWords">—</dd></div>
+      <div><dt><i class="fa-solid fa-fire" aria-hidden="true"></i> أكبر سلسلة</dt><dd id="dictionaryStatStreak">—</dd></div>
+    </dl>
+  </section>
+  <section id="selectionActionBar" class="selection-action-bar" aria-labelledby="dictionarySelectionTitle" hidden>
+    <header class="dictionary-selection-heading">
+      <h2 id="dictionarySelectionTitle">إدارة الكلمات المحددة</h2>
+      <span id="dictionarySelectionCount" role="status" aria-atomic="true"></span>
+    </header>
+    <p id="dictionarySelectionOutside" hidden></p>
+    <div class="dictionary-selection-actions">
+      <button type="button" id="dictionarySelectAllBtn" onclick="selectAllDictionaryResults()">تحديد الكل</button>
+      <button type="button" id="dictionaryClearSelectionBtn" onclick="clearDictionarySelection()">إلغاء تحديد الكل</button>
+      <button type="button" class="dictionary-delete-selected" data-manage-selected data-selection-required onclick="confirmBulkDeleteSelection()"><i class="fa-solid fa-trash-can" aria-hidden="true"></i> حذف المحددة</button>
+      <button type="button" id="selectionReorderBtn" onclick="toggleReorderMode()"><i class="fa-solid fa-grip-lines" aria-hidden="true"></i> <span>ترتيب يدوي</span></button>
+      <button type="button" class="selection-reorder-step" data-selection-required onclick="moveSelectedWordsByStep(-1)" hidden><i class="fa-solid fa-arrow-up" aria-hidden="true"></i> للأعلى</button>
+      <button type="button" class="selection-reorder-step" data-selection-required onclick="moveSelectedWordsByStep(1)" hidden><i class="fa-solid fa-arrow-down" aria-hidden="true"></i> للأسفل</button>
+      <button type="button" class="dictionary-manage-mobile" data-manage-selected data-selection-required onclick="openWorldManageModal()"><i class="fa-solid fa-layer-group" aria-hidden="true"></i> إدارة العالم</button>
+      <button type="button" class="dictionary-manage-desktop dictionary-move-selected" data-manage-selected data-selection-required onclick="openWorldManageModal('move')"><i class="fa-solid fa-right-left" aria-hidden="true"></i> نقل إلى عالم</button>
+      <button type="button" class="dictionary-manage-desktop dictionary-copy-selected" data-manage-selected data-selection-required onclick="openWorldManageModal('copy')"><i class="fa-regular fa-copy" aria-hidden="true"></i> نسخ إلى عالم</button>
+      <button type="button" id="dictionaryCancelReorderBtn" onclick="cancelDictionaryReorder()" hidden>إلغاء الترتيب</button>
+      <button type="button" id="dictionaryExitSelectionBtn" onclick="exitSelectionMode()">إنهاء التحديد</button>
+    </div>
+    <div id="dictionaryWorldManage" hidden></div>
+  </section>
+  </div>
+  </div>
+  <div class="workspace-edges" aria-hidden="true"></div>
+  </div>
+  <div class="dictionary-list-panel">
 
   <!-- ── مربع بحث الكلمات الصعبة (مخفي افتراضياً) ── -->
   <div id="starredSearchBar" class="game-search-bar" style="display:none;">
@@ -302,7 +354,7 @@
         <button type="button" data-sort-mode="oldest" onclick="setDictionarySortMode('oldest')">الأقدم</button>
         <button type="button" data-sort-mode="alpha" onclick="setDictionarySortMode('alpha')">حسب الأحرف</button>
         <div class="sort-submenu-wrap">
-          <button type="button" class="sort-submenu-toggle" onclick="toggleSortCategorySubmenu(event)">
+          <button type="button" class="sort-submenu-toggle" onclick="toggleSortCategorySubmenu(event)" aria-controls="dictionarySortCategoryMenu" aria-expanded="false">
             ترتيب حسب النوع
             <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
           </button>
@@ -323,15 +375,6 @@
     <button id="selectionModeBtn" class="btn-text-tool selection-mode-entry" type="button" onclick="enterSelectionMode()" data-tip="تحديد">تحديد</button>
   </div>
 
-  <div id="selectionActionBar" class="selection-action-bar" hidden>
-    <button type="button" onclick="confirmBulkDeleteSelection()">حذف</button>
-    <button type="button" id="selectionReorderBtn" onclick="toggleReorderMode()">ترتيب يدوي</button>
-    <button type="button" class="selection-reorder-step" onclick="moveSelectedWordsByStep(-1)" hidden>أعلى</button>
-    <button type="button" class="selection-reorder-step" onclick="moveSelectedWordsByStep(1)" hidden>أسفل</button>
-    <button type="button" onclick="openWorldManageModal()">إدارة العالم</button>
-    <button type="button" onclick="exitSelectionMode()">إلغاء</button>
-  </div>
-
   <div id="bulkDeleteBar" class="bulk-delete-bar" hidden>
     <button type="button" id="bulkDeleteConfirmBtn" class="bulk-delete-confirm" onclick="confirmBulkDeleteSelection()">
       حذف الكلمات المحددة (0)
@@ -340,15 +383,24 @@
   </div>
 
   <ul id="list"></ul>
+  </div>
+  </div>
 
   <!-- ══ QUIZ FULL-PAGE VIEW (مخفي افتراضياً) ══ -->
   <div id="quizView" class="quiz-view" style="display:none;">
-    <button type="button" class="quiz-exit-btn btn-icon-tip" data-tip="رجوع للقاموس" onclick="requestQuizExit('personal')"><i class="fas fa-arrow-right"></i></button>
+    <aside id="quizSyncStatus" class="quiz-sync-status" aria-live="polite" hidden>
+      <i class="fa-solid fa-cloud" aria-hidden="true"></i>
+      <div><strong data-sync-title></strong><span data-sync-copy></span></div>
+    </aside>
+    <button type="button" class="published-action-btn" data-quiz-result-exit onclick="leaveQueuedQuizResult()" hidden>متابعة التعلّم</button>
     <!-- ══تجربة اضافة درجات صعوبة الإختبارات ══ --> 
 
     <!-- Quiz Modes -->
     <div id="quizViewSetup" class="quiz-view-setup quiz-modes-view">
-      <h3><i class="fa-solid fa-brain" aria-hidden="true"></i> اختر كيف تراجع كلماتك</h3>
+      <header class="quiz-panel-header">
+        <button type="button" class="quiz-exit-btn btn-icon-tip" data-tip="رجوع للقاموس" aria-label="العودة إلى القاموس" onclick="requestQuizExit('personal')"><i class="fas fa-arrow-right" aria-hidden="true"></i></button>
+        <h3><i class="fa-solid fa-brain" aria-hidden="true"></i> اختر كيف تراجع كلماتك</h3>
+      </header>
       <button type="button" id="quizReturnToGate" class="published-action-btn" onclick="returnToQuizGate()" hidden><i class="fa-solid fa-arrow-right" aria-hidden="true"></i> العودة إلى البوابة</button>
       <p class="quiz-available-count" id="quizAvailableCount">الكلمات المتاحة: 0</p>
       <p id="quizPracticeLock" class="gate-runner-review-lock" hidden></p>
@@ -384,7 +436,7 @@
               <span>اقلب البطاقة، اختبر ذاكرتك، وعلّم الكلمة إذا نسيتها.</span>
             </button>
             <button type="button" class="quiz-mode-card quiz-mode-runner" id="runnerDictionary" onclick="openQuizModeSettings('runner')">
-              <canvas id="runnerModePreview" class="runner-mode-preview" width="240" height="132" aria-hidden="true"></canvas>
+              <video id="runnerModePreview" class="runner-mode-preview" width="240" height="132" aria-hidden="true" muted playsinline loop preload="none" poster="assets/runner/old-city.jpg" src="assets/runner/old-city.mp4"></video>
               <strong>جري البوابات</strong>
               <span>شخصيتك، ثلاثة مسارات، وبوابات من كلماتك. اقفز، انزلق واجمع العملات.</span>
               <small id="runnerModeLock">تفتح عند 10 كلمات في قاموسك</small>
@@ -403,8 +455,10 @@
 
     <!-- Quiz Settings -->
     <div id="quizSettingsPanel" class="quiz-view-setup quiz-settings-panel" style="display:none;">
-      <button type="button" class="quiz-settings-back" onclick="showQuizModes()"><i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button>
-      <h3 id="quizSettingsTitle">إعدادات الاختبار</h3>
+      <header class="quiz-panel-header">
+        <button type="button" class="quiz-settings-back" aria-label="العودة إلى أوضاع الاختبار" onclick="showQuizModes()"><i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button>
+        <h3 id="quizSettingsTitle">إعدادات الاختبار</h3>
+      </header>
       <p id="quizSettingsDesc">اضبط التحدي قبل ما تبدأ.</p>
       <div id="runnerSetupBrief" class="runner-setup-brief" hidden>
         <span>٣ مسارات</span><span>↑ قفز · ↓ انزلاق</span><span>♥ ٣ فرص</span>
@@ -458,8 +512,8 @@
     </div>
     <!-- Quiz Flashcard -->
     <div id="quizViewCard" style="display:none;">
-      <button type="button" class="quiz-play-exit btn-icon-tip" data-tip="خروج" onclick="requestQuizExit()"><i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button>
       <div class="quiz-card-meta">
+        <button type="button" class="quiz-play-exit btn-icon-tip" data-tip="خروج" aria-label="الخروج من الاختبار" onclick="requestQuizExit()"><i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button>
         <span id="quizCardCounter">1 / 10</span>
       </div>
       <div class="quiz-card-bar"><div id="quizCardProgress"></div></div>
@@ -486,8 +540,8 @@
     </div>
     <!-- Quiz Time Attack -->
     <div id="quizTimeAttackView" class="quiz-play-view" style="display:none;">
-      <button type="button" class="quiz-play-exit btn-icon-tip" data-tip="خروج" onclick="requestQuizExit()"><i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button>
       <div class="quiz-card-meta">
+        <button type="button" class="quiz-play-exit btn-icon-tip" data-tip="خروج" aria-label="الخروج من الاختبار" onclick="requestQuizExit()"><i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button>
         <span id="timeAttackCounter">1 / 10</span>
         <span id="timeAttackHp" class="time-attack-hp" aria-live="polite"></span>
         <span id="timeAttackTimer">15s</span>
@@ -501,8 +555,8 @@
     </div>
     <!-- Quiz Scramble -->
     <div id="quizScrambleView" class="quiz-play-view" style="display:none;">
-      <button type="button" class="quiz-play-exit btn-icon-tip" data-tip="خروج" onclick="requestQuizExit()"><i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button>
       <div class="quiz-card-meta">
+        <button type="button" class="quiz-play-exit btn-icon-tip" data-tip="خروج" aria-label="الخروج من الاختبار" onclick="requestQuizExit()"><i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button>
         <span id="scrambleCounter">1 / 10</span>
       </div>
       <div class="quiz-card-bar"><div id="scrambleProgress"></div></div>
@@ -516,8 +570,8 @@
     </div>
     <!-- Quiz Matching -->
     <div id="quizMatchingView" class="quiz-play-view quiz-matching-view" style="display:none;">
-      <button type="button" class="quiz-play-exit btn-icon-tip" data-tip="خروج" onclick="requestQuizExit()"><i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button>
       <div class="quiz-card-meta">
+        <button type="button" class="quiz-play-exit btn-icon-tip" data-tip="خروج" aria-label="الخروج من الاختبار" onclick="requestQuizExit()"><i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button>
         <span id="matchingCounter">المجموعة 1 / 1</span>
         <span id="matchingScoreHint">اربط كل كلمة بمعناها</span>
       </div>
@@ -635,6 +689,7 @@
       <div id="treasureVaultDeferred" class="treasure-vault-deferred"></div>
       <details class="treasure-vault-help">
         <summary>كيف أكسب الصناديق؟</summary>
+        <p>ابحث عن صناديق نادرة في مسارات Gate Runner: برونزي يجهز بعد 30 دقيقة، وفضي بعد 4 ساعات، وذهبي بعد 24 ساعة. حتى صندوقين يوميًا، ومكافآتها أساسًا عملات الجري مع XP محدود وفرصة نادرة لتجميد السلسلة. تتشارك جميع المصادر أربع خانات؛ لا تُحفظ صناديق زائدة عند امتلائها.</p>
         <p>صندوق تدريب واحد يوميًا من أول جولة مؤهلة. أجب صح في 3 بوابات في لووت رنر، أو اهزم زعيمًا في Loot Bots.</p>
         <p>صندوق إتقان عند إتقان 10، 25، 50، و100 كلمة لأول مرة. وصندوق محطة عند اجتياز كل 3 بوابات بالتعلّم في العالم نفسه.</p>
         <p>كل صندوق يفتح في موعده. يتجدد اليومي بعد 24 ساعة من فتحه، وبعد تحرير أي XP مقفلة منه.</p>
@@ -795,21 +850,6 @@
             <span class="theme-status-label" aria-hidden="true"></span>
           </button>
           
-          <button type="button" class="theme-option theme-coming-soon"
-            data-theme="glass" data-coming-soon="1"
-            data-unlock-level="5"
-            aria-pressed="false"
-            onclick="setTheme('glass')"
-            aria-disabled="true">
-
-            <span class="theme-preview preview-glass" aria-hidden="true"></span>
-
-            <span class="theme-display-name">الثيم الزجاجي</span>
-
-            <span class="theme-status-label theme-status-label--soon">
-             قريباً
-           </span>
-           </button>
            </div>
             <div id="profileOasisModeSetting" class="profile-oasis-mode-setting" hidden>
           <div>
@@ -860,6 +900,44 @@
           <span>اختصارات لوحة المفاتيح</span>
           <small>دليل سريع</small>
         </button>
+        <details class="profile-guide" id="lootlinguaGuide">
+          <summary class="auth-btn profile-auth-btn profile-settings-btn">
+            <i class="fa-solid fa-book-open" aria-hidden="true"></i>
+            <span>دليل LootLingua</span>
+          </summary>
+          <button type="button" class="profile-guide-start" data-guide-start>ابدأ جولة التعريف</button>
+          <div class="profile-guide-topics">
+            <details data-guide-topics="worlds"><summary><span>اختيار عالم</span><small class="profile-guide-status"></small></summary><p>العوالم قواميس جاهزة لمجالات مختلفة. اختر المجال الذي تحبّه وتعلّم كلماته.</p></details>
+            <details data-guide-topics="gate-start"><summary><span>بدء أول بوابة</span><small class="profile-guide-status"></small></summary><p>اضغط «ابدأ من البداية» لتفتح أول بوابة في العالم الذي اخترته.</p></details>
+            <details data-guide-topics="lesson"><summary><span>تعلّم كلمات البوابة</span><small class="profile-guide-status"></small></summary><p>اسمع اللفظ وافهم المعنى، ثم جرّب وتذكّر. اضغط «احفظ واخرج» لتعود إلى موضعك.</p></details>
+            <details data-guide-topics="gate-review"><summary><span>مراجعة البوابة</span><small class="profile-guide-status"></small></summary><p>بعد الدرس، اضغط «ابدأ المراجعة الرسمية» عندما تصبح متاحة على صفحة البوابة.</p></details>
+            <details data-guide-topics="gate-wait"><summary><span>موعد مراجعة البوابة</span><small class="profile-guide-status"></small></summary><p>إذا بقي وقت على المراجعة، يظهر موعدها في صفحة البوابة.</p></details>
+            <details data-guide-topics="dictionary"><summary><span>قاموسي الشخصي</span><small class="profile-guide-status"></small></summary><p>يجمع قاموسك كلمات العوالم والكلمات التي تختار إضافتها بنفسك.</p></details>
+            <details data-guide-topics="search"><summary><span>البحث عن معنى</span><small class="profile-guide-status"></small></summary><p>اكتب كلمة واضغط «ابحث عن معنى» لترى الخيارات المتاحة.</p></details>
+            <details data-guide-topics="meaning"><summary><span>اختيار المعنى</span><small class="profile-guide-status"></small></summary><p>قد يكون للكلمة أكثر من معنى. اختر المعنى الذي يناسب استخدامها.</p></details>
+            <details data-guide-topics="manual-meaning"><summary><span>كتابة المعنى يدويًا</span><small class="profile-guide-status"></small></summary><p>إذا لم تجد المعنى المقصود، افتح الحقول الإضافية واكتبه بنفسك.</p></details>
+            <details data-guide-topics="save"><summary><span>حفظ كلمة</span><small class="profile-guide-status"></small></summary><p>بعد اختيار المعنى أو كتابته، اضغط «إضافة للقاموس».</p></details>
+            <details data-guide-topics="starred"><summary><span>الكلمات ذات النجمة</span><small class="profile-guide-status"></small></summary><p>ضع نجمة على كلمة لتجدها بسرعة في «الكلمات الصعبة».</p></details>
+            <details data-guide-topics="custom-worlds"><summary><span>عوالمي الخاصة</span><small class="profile-guide-status"></small></summary><p>أنشئ عالمًا خاصًا لجمع الكلمات التي تحب أن تراجعها معًا.</p></details>
+            <details data-guide-topics="quiz"><summary><span>اختبار القاموس</span><small class="profile-guide-status"></small></summary><p>من صفحة الاختبار يمكنك اختيار نشاط لتراجع كلمات قاموسك.</p></details>
+            <details data-guide-topics="personal-review"><summary><span>مراجعات القاموس</span><small class="profile-guide-status"></small></summary><p>تظهر الكلمات المستحقة للمراجعة ضمن خيارات اختبار القاموس.</p></details>
+            <details data-guide-topics="placement"><summary><span>اختبار المستوى</span><small class="profile-guide-status"></small></summary><p>إذا كنت تعرف بعض كلمات العالم فعلاً، اختر «اختبار المستوى» لتعرف من أين تبدأ.</p></details>
+            <details data-guide-topics="games"><summary><span>الألعاب</span><small class="profile-guide-status"></small></summary><p>تجد Runner وLoot Bots في خيارات اللعب عندما تكون متاحة.</p></details>
+            <details data-guide-topics="notices"><summary><span>الإشعارات والاستكمال</span><small class="profile-guide-status"></small></summary><p>يعرض الجرس المراجعات المتاحة وتذكير الاستكمال. يمكنك فتح الإشعار أو إخفاؤه.</p></details>
+            <details data-guide-topics="quests"><summary><span>مهام اليوم</span><small class="profile-guide-status"></small></summary><p>من زر المهام تابع المطلوب وما أنجزته اليوم.</p></details>
+            <details data-guide-topics="activity"><summary><span>الهدف والسلسلة</span><small class="profile-guide-status"></small></summary><p>يعرض الشريط تقدّمك نحو الهدف وعدد أيام استمرارك.</p></details>
+            <details data-guide-topics="treasure"><summary><span>الكنز</span><small class="profile-guide-status"></small></summary><p>افتح الكنز لتجد المكافآت المتاحة لك.</p></details>
+            <details data-guide-topics="profile"><summary><span>ملفي الشخصي</span><small class="profile-guide-status"></small></summary><p>اضغط صورتك لتجد تقدّمك وإعداداتك.</p></details>
+            <details data-guide-topics="xp"><summary><span>الخبرة</span><small class="profile-guide-status"></small></summary><p>تزيد خبرتك مع تقدّمك في التعلّم والمراجعة.</p></details>
+            <details data-guide-topics="ranks"><summary><span>الرتب</span><small class="profile-guide-status"></small></summary><p>افتح دليل الرتب من ملفك لتعرف ما الذي تفتحه كل رتبة.</p></details>
+            <details data-guide-topics="stats"><summary><span>الإحصائيات</span><small class="profile-guide-status"></small></summary><p>من الملف الشخصي راجع الأرقام المختصرة لتقدّمك.</p></details>
+            <details data-guide-topics="full-stats"><summary><span>الإحصائيات الكاملة</span><small class="profile-guide-status"></small></summary><p>افتح الإحصائيات الكاملة لتجد نشاطك وتقدّم كلماتك عبر الأيام.</p></details>
+            <details data-guide-topics="titles"><summary><span>الألقاب</span><small class="profile-guide-status"></small></summary><p>اختر من ملفك لقبًا سبق أن فتحته بإنجازاتك.</p></details>
+            <details data-guide-topics="appearance"><summary><span>المظهر</span><small class="profile-guide-status"></small></summary><p>غيّر الثيم من قسم المظهر في ملفك.</p></details>
+            <details data-guide-topics="settings"><summary><span>الإعدادات</span><small class="profile-guide-status"></small></summary><p>هنا تجد خيارات الأداء والاهتمامات واختصارات لوحة المفاتيح.</p></details>
+            <details data-guide-topics="account"><summary><span>الحساب</span><small class="profile-guide-status"></small></summary><p>من قسم الحساب يمكنك إدارة جلستك وحفظ تقدّمك.</p></details>
+          </div>
+        </details>
         <button type="button" id="editInterestsBtn" class="auth-btn profile-auth-btn profile-settings-btn" onclick="LootLinguaEntryExperienceController.openSettings('interests')">
           <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
           <span>تعديل اهتماماتي</span>
@@ -972,8 +1050,8 @@
     <div class="modal-icon custom-world-icon"><span id="customWorldModalIcon">+</span></div>
     <h2 id="customWorldModalTitle">إنشاء عالم جديد</h2>
     <div class="custom-world-form">
-      <input type="text" id="customWorldNameInput" maxlength="40" placeholder="اسم العالم" autocomplete="off">
-      <textarea id="customWorldDescInput" maxlength="140" placeholder="وصف العالم (اختياري)" rows="3"></textarea>
+      <input type="text" id="customWorldNameInput" maxlength="40" placeholder="اسم العالم" aria-label="اسم العالم" autocomplete="off">
+      <textarea id="customWorldDescInput" maxlength="140" placeholder="وصف العالم (اختياري)" aria-label="وصف العالم (اختياري)" rows="3"></textarea>
       <input type="hidden" id="customWorldEmojiInput" value="📘">
       <div class="emoji-picker" id="customWorldEmojiPicker" aria-label="اختيار رمز العالم">
         <button type="button" data-emoji="📘">📘</button>
@@ -994,10 +1072,13 @@
 </div>
 
 <!-- ══ MODAL: إدارة العالم للكلمات المحددة ══ -->
-<div id="worldManageModal" class="custom-modal world-manage-modal" role="dialog" aria-modal="true" aria-labelledby="worldManageTitle" onclick="if (event.target === this) hideModal('worldManageModal')">
+<div id="worldManageModal" class="custom-modal world-manage-modal" role="dialog" aria-modal="true" aria-labelledby="worldManageTitle" onclick="if (event.target === this) closeWorldManageFlow()">
   <div class="modal-content world-manage-content" onclick="event.stopPropagation()">
-    <div class="modal-icon"><i class="fa-solid fa-layer-group" aria-hidden="true"></i></div>
-    <h2 id="worldManageTitle">اختر العالم</h2>
+    <header class="world-manage-heading">
+      <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+      <h2 id="worldManageTitle" tabindex="-1">اختر العالم</h2>
+      <button type="button" class="world-manage-back" onclick="closeWorldManageFlow()" aria-label="إغلاق اختيار الوجهة"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+    </header>
     <p id="worldManageSummary">اختر الوجهة التي تريد إضافة الكلمات إليها.</p>
     <div id="worldManageTargets" class="world-manage-targets"></div>
   </div>
@@ -1005,20 +1086,22 @@
 
 <div id="worldManageChoiceModal" class="custom-modal world-manage-modal" role="dialog" aria-modal="true" aria-labelledby="worldManageChoiceTitle" onclick="if (event.target === this) closeWorldManageChoiceModal()">
   <div class="modal-content world-manage-content" onclick="event.stopPropagation()">
-    <button type="button" class="modal-close-btn" onclick="closeWorldManageChoiceModal()" aria-label="إغلاق"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
-    <div class="modal-icon"><i class="fa-solid fa-arrow-right-arrow-left" aria-hidden="true"></i></div>
-    <h2 id="worldManageChoiceTitle">كيف تريد إضافة الكلمات إلى هذا العالم؟</h2>
+    <header class="world-manage-heading">
+      <i class="fa-solid fa-right-left" aria-hidden="true"></i>
+      <h2 id="worldManageChoiceTitle" tabindex="-1">كيف تريد إضافة الكلمات إلى هذا العالم؟</h2>
+      <button type="button" class="world-manage-back" onclick="closeWorldManageChoiceModal()" aria-label="رجوع للوجهات"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
+    </header>
     <p id="worldManageChoiceTarget"></p>
     <div class="world-manage-choice-list">
-      <button type="button" class="world-manage-choice" onclick="confirmWorldManageChoice('move')">
+      <button type="button" class="world-manage-choice" data-world-manage-action="move" onclick="confirmWorldManageChoice('move')">
         <i class="fa-solid fa-arrow-right-arrow-left" aria-hidden="true"></i>
         <span><strong>نقل</strong><small>تختفي من قاموسك الشخصي واختباراته، وتبقى داخل العالم المختار.</small></span>
       </button>
-      <button type="button" class="world-manage-choice" onclick="confirmWorldManageChoice('copy')">
+      <button type="button" class="world-manage-choice" data-world-manage-action="copy" onclick="confirmWorldManageChoice('copy')">
         <i class="fa-regular fa-copy" aria-hidden="true"></i>
         <span><strong>نسخ</strong><small>تبقى في قاموسك الشخصي وتُضاف أيضًا إلى العالم المختار.</small></span>
       </button>
-      <button type="button" class="btn-cancel" onclick="closeWorldManageChoiceModal()">إلغاء</button>
+      <button type="button" class="btn-cancel" onclick="closeWorldManageChoiceModal()">رجوع للوجهات</button>
     </div>
   </div>
 </div>
@@ -1136,10 +1219,10 @@
     <h2 id="streakFreezeHelpTitle">حماية الستريك بالفريز ❄</h2>
     <p id="streakFreezeHelpBalance" class="streak-freeze-balance" aria-live="polite">رصيدك الحالي: 0 فريز</p>
     <div id="streakFreezeHelpDescription" class="streak-freeze-explanation">
-      <p>كل يوم غياب يحتاج فريزًا واحدًا. تُستخدم تلقائيًا عند إكمال اختبار موثّق بعد عودتك.</p>
-      <p>مثال: غياب يومين يحتاج فريزين. يوم عودتك يزيد السلسلة يومًا؛ أيام الغياب لا تضيف أيامًا.</p>
-      <p>إذا لم يكفِ الرصيد لكل أيام الغياب، تبدأ سلسلة جديدة ولا يُصرف أي فريز.</p>
-      <p>قد تحصل على فريز كمكافأة من الصندوق اليومي. هذه الحماية لسلسلة التعلّم، وليست سلسلة فتح الصناديق.</p>
+      <p>عند عودتك إلى الموقع، يُراجع النظام أيام الغياب ويستخدم فريزًا واحدًا تلقائيًا لكل يوم يحميه.</p>
+      <p>الفريز يحافظ على طول السلسلة. إكمال درس بوابة وحفظه أو إنهاء اختبار مؤهّل يضيف يوم تعلّم واحدًا.</p>
+      <p>تنقطع السلسلة عند أول يوم غياب بلا حماية. بعدها يبدأ أول نشاط تعلّم مؤهّل سلسلة من يوم واحد.</p>
+      <p>قد تحصل على فريز لسلسلة التعلّم كمكافأة من الصندوق اليومي.</p>
     </div>
     <div class="modal-buttons"><button type="button" onclick="hideModal('streakFreezeHelpModal')" class="btn-confirm">فهمت</button></div>
   </div>
@@ -1182,18 +1265,18 @@
 
 <!-- ══ FIREBASE ══ -->
 <script src="js/startup-recovery.js?v=20261106-stage2-1"></script>
-<script src="js/cloud-backoff.js?v=20261106-quota-1"></script>
+<script src="js/cloud-backoff.js?v=sync-repair-1"></script>
 <script src="js/entry-experience-contract.js?v=20261113-resumable-guide"></script>
   <script src="js/guided-first-journey-contract.js?v=20261113-resumable-guide"></script>
   <script src="js/feature-discovery-contract.js?v=20261104-discovery-1"></script>
-<script data-startup-critical src="js/entry-experience-controller.js?v=first-learning-1"></script>
-<script src="js/guided-first-journey-controller.js?v=first-learning-1"></script>
-<script src="js/personal-dictionary-onboarding.js?v=20261114-smart-onboarding"></script>
-  <script src="js/feature-discovery-controller.js?v=20261114-smart-onboarding"></script>
-<script src="js/feature-mini-onboarding.js?v=20261114-smart-onboarding"></script>
-  <script src="js/smart-onboarding.js?v=quiz-classification-1"></script>
-<script data-startup-critical type="module" src="js/cloud.js?v=full-merge-1"></script>
-<script data-startup-critical type="module" src="js/entry-experience-cloud.js?v=20260808-1"></script>
+<script data-startup-critical src="js/entry-experience-controller.js?v=dictionary-controls-1"></script>
+<script src="js/personal-dictionary-onboarding.js?v=guide-final-1"></script>
+  <script src="js/feature-discovery-controller.js?v=guide-discovery-1"></script>
+<script src="js/feature-mini-onboarding.js?v=guide-final-1"></script>
+  <script src="js/smart-onboarding.js?v=identity-1"></script>
+  <script type="module" src="js/lootlingua-guide.js?v=identity-1"></script>
+<script data-startup-critical type="module" src="js/cloud.js?v=runner-chests-1"></script>
+<script data-startup-critical type="module" src="js/entry-experience-cloud.js?v=reliable-sync-2"></script>
 <script type="module" src="js/guided-first-journey-cloud.js?v=20260827-1"></script>
 
 <!-- ══ STATS PANEL ══ -->
@@ -1228,54 +1311,61 @@
 </div>
 
 <!-- ══ FIREBASE PROFILE SYNC ══ -->
-  <script data-startup-critical type="module" src="js/profile-cloud.js?v=20261114-runner-shop-1"></script>
-<script type="module" src="js/published-content.js?v=20260722-1"></script>
-<script data-startup-critical type="module" src="js/journey-cloud.js?v=gate-review-recovery-2"></script>
-<script type="module" src="js/notification-cloud.js?v=20261107-reads-1"></script>
+  <script data-startup-critical type="module" src="js/profile-cloud.js?v=runner-motion-1"></script>
+<script type="module" src="js/published-content.js?v=reliable-sync-2"></script>
+<script data-startup-critical type="module" src="js/journey-cloud.js?v=reliable-sync-2"></script>
+<script type="module" src="js/notification-cloud.js?v=notification-recheck-2"></script>
 <script type="module" src="js/feedback.js?v=20261105-feedback-1"></script>
   <script src="js/notification-policy.js?v=20260811-1"></script>
-  <script src="js/notification-store.js?v=20261113-review-guide"></script>
-<script src="js/notification-engine.js?v=20261113-treasure-v1"></script>
-<script src="js/popover.js?v=first-learning-1"></script>
+  <script src="js/notification-store.js?v=notification-recheck-2"></script>
+<script src="js/notification-engine.js?v=streak-days-1"></script>
+<script src="js/popover.js?v=guide-sections-2"></script>
   <script src="js/test-clock-contract.js?v=20260729-2"></script>
-  <script src="js/dictionary-pages.js?v=20261107-reads-1"></script>
-  <script src="js/modal-focus.js?v=20261114-smart-onboarding"></script>
-  <script data-startup-critical src="js/core.js?v=20261114-smart-onboarding"></script>
-<script src="js/operation-runtime.js?v=20260811-3"></script>
-    <script data-startup-critical src="js/storage.js?v=guest-journey-1"></script>
+  <script src="js/dictionary-pages.js?v=reliable-sync-2"></script>
+  <script src="js/modal-focus.js?v=guide-sections-2"></script>
+  <script data-startup-critical src="js/core.js?v=identity-1"></script>
+<script src="js/operation-runtime.js?v=reliable-sync-2"></script>
+<script src="js/sync-status.js?v=sync-repair-1"></script>
+<script src="js/dictionary-sync.js?v=reliable-sync-2"></script>
+    <script data-startup-critical src="js/storage.js?v=identity-1"></script>
   <script src="js/content-schema.js?v=20260722-1"></script>
 <script src="js/word-lifecycle.js?v=20260722-1"></script>
 <script src="js/quiz-core.js?v=20260811-1"></script>
 <script src="js/journey.js?v=20260729-5"></script>
 <script src="js/learning-evidence.js?v=20260729-1"></script>
 <script src="js/gate-clear.js?v=20260723-1"></script>
+<script src="js/gate-lesson.js"></script>
+<script src="js/gate-lesson-view.js?v=reliable-sync-2"></script>
 <script src="js/placement.js?v=20260720-1"></script>
 <script src="js/level-placement.js?v=20260728-1"></script>
 <script src="js/word-list-data.js?v=20261106-admin-fixes-1"></script>
-<script data-startup-critical src="js/script.js?v=gate-review-recovery-1"></script>
-<script src="js/xp.js?v=20261106-glass-paused-1"></script>
+<script data-startup-critical src="js/script.js?v=auth-owner-1"></script>
+<script type="module" src="js/daily-streak.mjs?v=streak-days-1"></script>
+<script src="js/xp.js?v=sync-repair-1"></script>
 <script src="js/xp-batch.js?v=20261105-integrity-1"></script>
-<script src="js/dictionary.js?v=guest-journey-1"></script>
+<script src="js/dictionary.js?v=identity-1"></script>
 <script src="js/gate-game-migration.js?v=20261007-1"></script>
-<script src="js/gate-runner.js?v=quiz-classification-1"></script>
-<script src="js/loot-bots.js?v=20261113-automatic-performance"></script>
-<script src="js/worlds.js?v=first-learning-2"></script>
+<script src="js/gate-runner.js?v=runner-roofs-3"></script>
+<script src="js/loot-bots.js?v=games-life-2"></script>
+<script src="js/worlds.js?v=identity-1"></script>
 <script src="js/dictionary-window.js?v=20261105-render-1"></script>
-<script src="js/dictionary-render.js?v=20261107-word-visibility-1"></script>
-<script src="js/srs.js?v=20261113-review-guide"></script>
+<script src="js/dictionary-render.js?v=identity-1"></script>
+<script src="js/workspace-edges.js?v=identity-1"></script>
+<script src="js/srs.js?v=reliable-sync-2"></script>
 <script src="js/popover-overrides.js?v=20260817-1"></script>
-<script src="js/quiz.js?v=gate-review-recovery-1"></script>
+<script src="js/quiz.js?v=reliable-sync-2"></script>
 <script src="js/srs-transitions.js"></script>
 <script src="js/srs-transition-batch.js?v=20260722-1"></script>
-<script src="js/quiz-runtime.js?v=spark-evidence-1"></script>
-<script src="js/notification-sources.js?v=launch-review-1"></script>
-<script src="js/notification-runtime.js?v=20261113-review-guide"></script>
+<script src="js/quiz-runtime.js?v=reliable-sync-2"></script>
+<script src="js/notification-sources.js?v=streak-days-1"></script>
+<script src="js/notification-runtime.js?v=guide-integration-1"></script>
 <script src="js/motivation-policy.js?v=20261106-motivation-1"></script>
-<script src="js/motivation.js?v=20261113-treasure-v1"></script>
+<script src="js/motivation.js?v=identity-1"></script>
 <script type="module" src="js/motivation-cloud.js?v=20261106-motivation-1"></script>
-<script type="module" src="js/treasure-vault.js?v=20261113-treasure-v1"></script>
-<script src="js/core-runtime.js?v=20261106-runner-2"></script>
+<script type="module" src="js/treasure-vault.js?v=runner-motion-1"></script>
+<script src="js/core-runtime.js?v=streak-days-1"></script>
 <script src="js/theme-favicon.js" defer></script>
-<template data-startup-script="js/oasis-preview-animation.js"></template>
-<script src="js/lootlingua-glass-refraction-v2.8.js" defer></script></body>
+<template data-startup-script="js/oasis-preview-animation.js?v=identity-1"></template>
+<script src="js/lootlingua-glass-refraction-v2.8.js" defer></script><script type="module" src="js/profile-identity.js?v=preview-scroll-2"></script>
+</body>
 </html>
