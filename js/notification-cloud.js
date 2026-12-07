@@ -18,6 +18,7 @@ const auth = getAuth(app);
 let unsubscribeNotifications = null;
 let subscriptionGeneration = 0;
 let trustedQuizCache = null;
+let releaseNotificationListener, notificationSubscriptionSignal, notificationRetry;
 
 function timeValue(value) {
   if (!value) return 0;
@@ -49,12 +50,12 @@ function serialize(record, uid) {
     notificationType: normalized.notificationType,
     occurrenceKey: normalized.occurrenceKey,
     actionGroup: normalized.actionGroup,
-    priority: normalized.priority,
+    priority: Math.trunc(normalized.priority),
     severity: normalized.severity,
     status: normalized.status,
     visualType: normalized.visualType,
     title: normalized.title,
-    message: normalized.message,
+    message: normalized.message.slice(0, 4000),
     cta: normalized.cta ? {
       id: normalized.cta.id,
       label: normalized.cta.label,
@@ -78,30 +79,72 @@ function serialize(record, uid) {
   };
 }
 
-async function writeOne(record, expectedUid) {
-  const user = auth.currentUser;
-  if (!user || user.uid !== expectedUid) return false;
+function cloudPayload(record, uid, existing) {
+  const store = window.LootLinguaNotificationStore;
+  if (!existing) return serialize(record, uid);
+  if (existing.occurrenceKey && record.occurrenceKey && existing.occurrenceKey !== record.occurrenceKey) {
+    throw Object.assign(new Error('The notification ID already belongs to a different occurrence.'), { code: 'notification/identity-conflict' });
+  }
+  const payload = serialize(store.mergePair(existing, record, uid), uid);
+  // Keep Firebase Timestamp precision and the original occurrence committed
+  // by the first device. Local number/Date conversions are millisecond-based.
+  payload.createdAt = existing.createdAt ?? null;
+  payload.occurrenceKey = existing.occurrenceKey ?? '';
+  if (existing.readAt != null && timeValue(existing.readAt) >= timeValue(payload.readAt)) payload.readAt = existing.readAt;
+  return payload;
+}
+
+async function writeOne(record, expectedUid, generation) {
+  const current = () => auth.currentUser?.uid === expectedUid &&
+    (Number(window.__lootlinguaAuthGeneration) || 0) === generation;
+  if (!current()) return false;
   window.LootLinguaCloudBackoff?.assertAvailable();
-  const target = doc(db, 'users', user.uid, 'notifications', String(record.id));
-  await runTransaction(db, async (transaction) => {
+  const target = doc(db, 'users', expectedUid, 'notifications', String(record.id));
+  await runTransaction(db, async transaction => {
     const snapshot = await transaction.get(target);
-    const merged = snapshot.exists()
-      ? window.LootLinguaNotificationStore.mergePair(snapshot.data(), record, user.uid)
-      : window.LootLinguaNotificationStore.normalizeRecord(record, user.uid);
-    const payload = serialize(merged, user.uid);
-    if (!snapshot.exists() || JSON.stringify(payload) !== JSON.stringify(serialize(snapshot.data(), user.uid))) transaction.set(target, payload);
-  }).catch(error => { window.LootLinguaCloudBackoff?.pause(error); throw error; });
-  return true;
+    if (!current()) return;
+    const existing = snapshot.exists() ? snapshot.data() : null;
+    const payload = cloudPayload(record, expectedUid, existing);
+    const comparable = existing && serialize(existing, expectedUid);
+    if (comparable) {
+      comparable.createdAt = existing.createdAt ?? null;
+      comparable.occurrenceKey = existing.occurrenceKey ?? '';
+      comparable.readAt = existing.readAt ?? null;
+      comparable.priority = existing.priority;
+      comparable.message = existing.message;
+    }
+    if (!existing || JSON.stringify(payload) !== JSON.stringify(comparable)) transaction.set(target, payload);
+  });
+  return current();
 }
 
 async function writeRecords(values) {
   const user = auth.currentUser;
   if (!user) return false;
   const uid = user.uid;
+  const generation = Number(window.__lootlinguaAuthGeneration) || 0;
   const unique = [...new Map((Array.isArray(values) ? values : [])
-    .filter((record) => record?.id)
-    .map((record) => [String(record.id), record])).values()];
-  for (const record of unique) await writeOne(record, uid);
+    .filter(record => record?.id && record.ownerId === uid)
+    .map(record => [String(record.id), record])).values()];
+  for (const record of unique) {
+    try {
+      if (!await writeOne(record, uid, generation)) return false;
+      window.LootLinguaNotificationStore?.confirmDeferredCloudRecords?.([record], uid);
+    } catch (error) {
+      if (auth.currentUser?.uid !== uid || generation !== (Number(window.__lootlinguaAuthGeneration) || 0)) return false;
+      const backoff = window.LootLinguaCloudBackoff;
+      const failure = backoff?.classify(error);
+      if (!failure || failure.temporary) {
+        backoff?.pause(error);
+        throw error;
+      }
+      const reason = error?.code === 'notification/identity-conflict' ? 'notification-conflict' : failure.reason;
+      window.LootLinguaNotificationStore?.rejectDeferredCloudRecord?.(record, uid, reason);
+      window.LootLinguaOperations?.diagnostic?.('sync-notification-outcome', {
+        type: record.notificationType, state: 'rejected', reason,
+      });
+    }
+  }
   return true;
 }
 
@@ -134,8 +177,13 @@ window.addEventListener('lootlingua:trusted-quiz-completed', () => { trustedQuiz
 
 function stopSubscription() {
   subscriptionGeneration += 1;
+  if (notificationRetry != null) clearTimeout(notificationRetry);
   if (unsubscribeNotifications) unsubscribeNotifications();
   unsubscribeNotifications = null;
+  notificationSubscriptionSignal?.abort();
+  notificationSubscriptionSignal = null;
+  releaseNotificationListener?.();
+  releaseNotificationListener = null;
 }
 
 function subscribeForUser(user) {
@@ -143,14 +191,37 @@ function subscribeForUser(user) {
   if (!user) return;
   const generation = subscriptionGeneration;
   const ownerId = user.uid;
+  const locks = window.navigator?.locks;
+  if (!locks || !window.AbortController) { connectNotificationListener(ownerId, generation); return; }
+  notificationSubscriptionSignal = new window.AbortController();
+  locks.request('lootlingua:notification-listener:' + ownerId, { signal: notificationSubscriptionSignal.signal }, () => {
+    if (generation !== subscriptionGeneration || auth.currentUser?.uid !== ownerId) return;
+    connectNotificationListener(ownerId, generation);
+    return new Promise(resolve => { releaseNotificationListener = resolve; });
+  }).catch(error => {
+    if (error?.name !== 'AbortError' && generation === subscriptionGeneration) connectNotificationListener(ownerId, generation);
+  });
+}
+
+function connectNotificationListener(ownerId, generation) {
+  if (generation !== subscriptionGeneration || auth.currentUser?.uid !== ownerId) return;
+  const backoff = window.LootLinguaCloudBackoff;
+  if (backoff?.reason?.()) {
+    notificationRetry = setTimeout(() => connectNotificationListener(ownerId, generation), Math.max(10000, backoff.remaining()));
+    return;
+  }
   const target = query(
     collection(db, 'users', ownerId, 'notifications'),
     orderBy('updatedAt', 'desc'),
     limit(250)
   );
   let receivedFirstSnapshot = false;
-  unsubscribeNotifications = onSnapshot(target, (snapshot) => {
+  unsubscribeNotifications = onSnapshot(target, { includeMetadataChanges: true }, (snapshot) => {
     if (generation !== subscriptionGeneration || auth.currentUser?.uid !== ownerId) return;
+    if (snapshot.metadata?.fromCache && !receivedFirstSnapshot) return;
+    // Receive the first server acknowledgement even when its records equal
+    // the cache. Subsequent metadata-only acknowledgements need no rerender.
+    if (receivedFirstSnapshot && snapshot.docChanges().length === 0) return;
     const cloudRecords = snapshot.docs.map((item) => ({
       ...(item.data() || {}),
       id: item.id,
@@ -159,21 +230,27 @@ function subscribeForUser(user) {
     const store = window.LootLinguaNotificationStore;
     const cloudById = new Map(cloudRecords.map(record => [record.id, record]));
     const pending = !receivedFirstSnapshot ? (store?.getAll?.() || []).filter(record => {
+      if (store?.hasDeferredCloudRecord?.(ownerId, record.id)) return false;
       const cloud = cloudById.get(record.id);
-      return !cloud || JSON.stringify(serialize(store.mergePair(cloud, record, ownerId), ownerId)) !== JSON.stringify(serialize(cloud, ownerId));
+      if (!cloud) return true;
+      if (cloud.occurrenceKey && cloud.occurrenceKey !== record.occurrenceKey) return false;
+      return JSON.stringify(cloudPayload(record, ownerId, cloud)) !== JSON.stringify(cloudPayload(cloud, ownerId, cloud));
     }) : [];
     store?.mergeCloud(cloudRecords);
     if (!receivedFirstSnapshot) {
       receivedFirstSnapshot = true;
+      store?.recheckLegacyCloudRejections?.(ownerId);
       // Upload local account-cache records that were created offline. Every
       // transaction performs a monotonic merge before writing.
-      writeRecords(pending).catch((error) => {
-        console.warn('[NotificationCloud] Offline cache upload deferred.', error?.message || error);
-      });
+      store?.queueLocalCloudRecords?.(pending);
     }
   }, (error) => {
     if (generation !== subscriptionGeneration) return;
-    console.warn('[NotificationCloud] Snapshot unavailable; local cache remains active.', error?.message || error);
+    unsubscribeNotifications = null;
+    if (backoff?.classify?.(error).temporary) {
+      const wait = backoff.pause(error);
+      notificationRetry = setTimeout(() => connectNotificationListener(ownerId, generation), Math.max(10000, wait));
+    } else console.warn('[NotificationCloud] Snapshot unavailable; local cache remains active.', error?.message || error);
   });
 }
 
@@ -199,6 +276,7 @@ onAuthStateChanged(auth, (user) => {
   const ownerId = user?.uid || 'guest';
   window.LootLinguaNotificationStore?.switchOwner(ownerId);
   subscribeForUser(user);
+  if (user) void window.LootLinguaNotificationStore?.retryDeferredCloudWrites?.();
 });
 
 window.addEventListener('beforeunload', stopSubscription, { once: true });

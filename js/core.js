@@ -1048,10 +1048,11 @@ function syncHeroAvatar() {
     }
   }
   if (typeof renderProfileTitlePicker === 'function') renderProfileTitlePicker();
+  window.LootLinguaIdentity?.paint();
 }
 
 function getProfileDisplayName() {
-  return window.auth?.currentUser?.displayName || localStorage.getItem('lootlinguaDisplayName') || '';
+  return window.LootLinguaIdentity?.current()?.displayName ?? (localStorage.getItem('lootlinguaDisplayName') || window.auth?.currentUser?.displayName || '');
 }
 
 window.setLootlinguaDisplayName = function(name) {
@@ -1067,10 +1068,17 @@ document.addEventListener('keydown', (e) => {
 });
 
 function renderProfileModalStats() {
-  const wordsEl = document.getElementById('profileStatWords');
-  const streakEl = document.getElementById('profileStatStreak');
-  if (wordsEl) wordsEl.textContent = getDictionaryWordCount();
-  if (streakEl) streakEl.textContent = loadInt('lootlinguaMaxStreak', dailyStreak) + ' يوم';
+  const words = getDictionaryWordCount();
+  const streak = loadInt('lootlinguaMaxStreak', dailyStreak) + ' يوم';
+  const profileWords = document.getElementById('profileStatWords');
+  if (profileWords) profileWords.textContent = words;
+  const dictionaryWords = document.getElementById('dictionaryStatWords');
+  // A private-world snapshot contains its full membership, while the list only renders a window of it.
+  if (dictionaryWords) dictionaryWords.textContent = isCustomWorldView() ? getActivePrivateWorldWordCount() : words;
+  for (const id of ['profileStatStreak', 'dictionaryStatStreak']) {
+    const field = document.getElementById(id);
+    if (field) field.textContent = streak;
+  }
 }
 
 // ═══════════════════════════════════════════════════════
@@ -1089,7 +1097,7 @@ function getPersonalDictionaryWordsSnapshot() {
       if (Array.isArray(stored)) return stored;
     } catch (_) {}
   }
-  return Array.isArray(window.words) ? window.words : [];
+  return !isCustomWorldView() && Array.isArray(window.words) ? window.words : [];
 }
 
 function getDictionaryWordCount() {
@@ -1254,7 +1262,10 @@ window.goBackFromSubView = function() {
       typeof window.returnFromAdminView === 'function') {
     return window.returnFromAdminView();
   }
-  if (viewBackTarget === 'worlds') loadWorldsView();
+  if (currentView === 'customWorld' || currentView === 'starred') {
+    window.rememberWorldDestination?.({ tab: 'custom' });
+    loadWorldsView({ tab: 'custom', fresh: true });
+  } else if (viewBackTarget === 'worlds') loadWorldsView();
   else loadPersonalDictionary();
 }
 

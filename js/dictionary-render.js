@@ -20,7 +20,9 @@ let dictionaryResizeObserver = null;
 let dictionaryMeasureFrame = null;
 let dictionaryRenderWidth = 0;
 let dictionaryFullDataRequest = null;
+let dictionarySelectAllRequest = null;
 let dictionaryDraggedCard = null;
+let dictionaryQueryOrigin = null;
 window.releaseDictionaryDraggedCard = function() {
   if (dictionaryDraggedCard?.classList.contains('dictionary-drag-parked')) dictionaryDraggedCard.remove();
   dictionaryDraggedCard = null;
@@ -34,11 +36,92 @@ window.invalidateDictionaryRender = function() { dictionaryRenderRevision += 1; 
 window.addEventListener('lootlingua:learning-data-changed', window.invalidateDictionaryRender);
 window.addEventListener('lootlingua:auth-state', () => {
   window.cancelDictionaryFullDataRequest();
+  window.cancelDictionarySelectAll?.();
   window.releaseDictionaryDraggedCard();
   dictionaryListCache = null;
+  dictionaryQueryOrigin = null;
   dictionaryMeasurements.clear();
   dictionaryRenderRevision += 1;
 });
+
+function readDictionaryListControls() {
+  return {
+    query: document.getElementById('searchInput')?.value.toLowerCase().trim() || '',
+    searchType: document.getElementById('searchFilter')?.value || 'all',
+  };
+}
+
+window.cancelDictionarySelectAll = function() {
+  dictionarySelectAllRequest?.controller.abort();
+  dictionarySelectAllRequest = null;
+};
+
+window.isDictionarySelectionLoading = () => Boolean(dictionarySelectAllRequest);
+
+window.updateDictionarySelectAllUi = function() {
+  const select = document.getElementById('dictionarySelectAllBtn');
+  const clear = document.getElementById('dictionaryClearSelectionBtn');
+  if (!select || !clear) return;
+  const filtered = Boolean(readDictionaryListControls().query || currentFilter !== 'all');
+  const busy = Boolean(dictionarySelectAllRequest);
+  const managing = Boolean(window.isWorldManageBusy?.());
+  select.textContent = busy ? 'جارٍ تجهيز النتائج…' : filtered ? 'تحديد كل النتائج' : 'تحديد الكل';
+  select.disabled = busy || managing;
+  select.hidden = isReorderMode;
+  select.setAttribute('aria-busy', String(busy));
+  clear.disabled = managing || (!bulkSelectedWordIds.size && !busy);
+  clear.hidden = isReorderMode || (!bulkSelectedWordIds.size && !busy);
+  const outside = document.getElementById('dictionarySelectionOutside');
+  if (outside) {
+    let count = 0;
+    if (filtered && dictionaryListCache) {
+      for (const id of bulkSelectedWordIds) if (!dictionaryListCache.filteredIndex.has(id)) count++;
+    }
+    outside.hidden = !count;
+    if (count) outside.textContent = `${count} من التحديد خارج النتائج الحالية`;
+  }
+};
+
+window.clearDictionarySelection = function() {
+  if (!isBulkDeleteMode || window.isWorldManageBusy?.()) return;
+  window.cancelDictionarySelectAll();
+  bulkSelectedWordIds.clear();
+  syncSelectedIndicesFromBulkSelection();
+  syncBulkSelectionInDom();
+};
+
+window.selectAllDictionaryResults = async function() {
+  if (!isBulkDeleteMode || !isEditableDictionaryView() || dictionarySelectAllRequest || window.isWorldManageBusy?.()) return;
+  const { query, searchType } = readDictionaryListControls();
+  const snapshot = getDictionaryListSnapshot(query, searchType);
+  const request = { key: snapshot.key, controller: new AbortController() };
+  const pages = isCustomWorldView() ? null : window.LootLinguaDictionaryPages?.current();
+  const navigation = window.__dictionaryNavigationGeneration;
+  dictionarySelectAllRequest = request;
+  updateBulkDeleteBar();
+  try {
+    if (pages && !pages.state().complete) await pages.ensureComplete({ signal: request.controller.signal });
+    if (dictionarySelectAllRequest !== request || window.__dictionaryNavigationGeneration !== navigation ||
+        !isBulkDeleteMode || !isEditableDictionaryView() || (pages && window.LootLinguaDictionaryPages?.current() !== pages)) return;
+    const controls = readDictionaryListControls();
+    const complete = getDictionaryListSnapshot(controls.query, controls.searchType);
+    if (complete.key !== request.key || !complete.filtered.length) {
+      if (complete.key === request.key) showToast('ما في كلمات مطابقة للتحديد.');
+      return;
+    }
+    bulkSelectedWordIds.clear();
+    complete.filtered.forEach(word => bulkSelectedWordIds.add(String(word.id)));
+    syncSelectedIndicesFromBulkSelection();
+    syncBulkSelectionInDom();
+  } catch (error) {
+    if (dictionarySelectAllRequest === request && error?.name !== 'AbortError' && error?.code !== 'dictionary/stale') {
+      showToast('تعذّر تحميل كل النتائج. بقي تحديدك الحالي، ويمكنك إعادة المحاولة.', 'warning');
+    }
+  } finally {
+    if (dictionarySelectAllRequest === request) dictionarySelectAllRequest = null;
+    updateBulkDeleteBar();
+  }
+};
 
 function getDictionaryListSnapshot(query, searchType) {
   const scope = getStorageUserId() + ':' + getActiveDictionaryStorageScope();
@@ -79,7 +162,6 @@ function getDictionaryListSnapshot(query, searchType) {
     key, scope, source, revision: dictionaryRenderRevision, filtered, heights,
     indexMap: new Map(source.map((word, index) => [String(word.id), index])),
     filteredIndex: new Map(filtered.map((word, index) => [String(word.id), index])),
-    queryChanged: Boolean(previous && previous.scope === scope && previous.key !== key),
   };
   renderLimit = WORD_DOM_WINDOW_SIZE;
   window.LootLinguaOperations?.diagnostic?.('dictionary-filter-pass', { wordCount: source.length });
@@ -125,13 +207,217 @@ function renderWordCardDetails(w) {
   return content ? `<div class="example-box word-card-details">${content}</div>` : '';
 }
 
+const dictionaryDetailMedia = window.matchMedia('(min-width: 940px)');
+const dictionaryHoverMedia = window.matchMedia('(min-width: 940px) and (any-hover: hover) and (any-pointer: fine)');
+const dictionaryMotionMedia = window.matchMedia('(prefers-reduced-motion: reduce)');
+let dictionaryDetailSelection = null;
+let dictionaryDetailHover = null;
+let dictionaryHoverTimer = 0;
+let dictionaryDetailMarkup = '';
+let dictionaryDetailSizeAnimation = null;
+let dictionaryDetailContentAnimation = null;
+let dictionaryDetailScrollRequest = 0;
+let dictionaryPinnedScrollHome = null;
+let dictionaryHoverScrollHome = null;
+
+function dictionaryHoverAvailable() {
+  return dictionaryHoverMedia.matches && isEditableDictionaryView() && !editId && !isBulkDeleteMode && !isReorderMode;
+}
+
+async function positionDictionaryDetail({ preview = false, home = null, focus = false } = {}) {
+  const request = ++dictionaryDetailScrollRequest;
+  try { await dictionaryDetailSizeAnimation?.finished; }
+  catch (_) { return; }
+  if (request !== dictionaryDetailScrollRequest || !isEditableDictionaryView()) return;
+  const scroller = document.querySelector('.dictionary-workspace-scroll');
+  const behavior = dictionaryMotionMedia.matches ? 'instant' : 'smooth';
+  if (home !== null) {
+    scroller.scrollTo({ top: home, behavior });
+    return;
+  }
+  const title = document.getElementById('dictionaryDetailTitle');
+  if (!title) return;
+  if (focus) title.focus({ preventScroll: true });
+  const panel = title.closest('.dictionary-detail').getBoundingClientRect();
+  const heading = title.getBoundingClientRect();
+  const scrollerBounds = scroller.getBoundingClientRect();
+  const internalScroll = scroller.scrollHeight > scroller.clientHeight + 2 && getComputedStyle(scroller).overflowY === 'auto';
+  if (!internalScroll && preview) return;
+  const top = internalScroll ? scrollerBounds.top : document.getElementById('legendTopBar').getBoundingClientRect().bottom;
+  const bottom = Math.min(internalScroll ? scrollerBounds.bottom : innerHeight, innerHeight) - 38;
+  if (preview && heading.bottom + 24 < bottom) return;
+  const end = preview ? heading.bottom + 46 : panel.bottom;
+  let distance = Math.max(0, end - bottom);
+  if (panel.top < top + 12 || panel.top - distance < top + 12) distance = panel.top - top - 12;
+  if (Math.abs(distance) < 2) return;
+  if (internalScroll) {
+    if (preview && dictionaryHoverScrollHome === null) dictionaryHoverScrollHome = scroller.scrollTop;
+    scroller.scrollTo({ top: scroller.scrollTop + distance, behavior });
+  } else if (!preview && (heading.bottom > bottom || heading.top < top)) {
+    window.scrollBy({ top: distance, behavior });
+  }
+}
+
+function resetDictionaryHover() {
+  clearTimeout(dictionaryHoverTimer);
+  if (!dictionaryDetailHover) return;
+  dictionaryDetailHover = null;
+  const home = dictionaryHoverScrollHome;
+  dictionaryHoverScrollHome = null;
+  renderDictionaryWordDetail();
+  if (home !== null) void positionDictionaryDetail({ home });
+  else dictionaryDetailScrollRequest++;
+}
+
+function selectDictionaryWordDetail(id, { toggle = false, focus = false } = {}) {
+  if (!dictionaryDetailMedia.matches) return;
+  const scope = getAddFormDraftScope();
+  const key = String(id);
+  const selected = dictionaryDetailSelection;
+  const scroller = document.querySelector('.dictionary-workspace-scroll');
+  const closing = toggle && selected?.scope === scope && selected.id === key;
+  if (selected?.scope !== scope) dictionaryPinnedScrollHome = dictionaryHoverScrollHome ?? scroller.scrollTop;
+  clearTimeout(dictionaryHoverTimer);
+  dictionaryDetailHover = null;
+  dictionaryHoverScrollHome = null;
+  dictionaryDetailSelection = closing ? null : { scope, id: key };
+  renderDictionaryWordDetail();
+  void positionDictionaryDetail({ focus, home: closing ? dictionaryPinnedScrollHome : null });
+  if (closing) dictionaryPinnedScrollHome = null;
+}
+
+function renderDictionaryWordDetail(indexMap, { hoverOnly = false } = {}) {
+  const panel = document.getElementById('dictionaryWordDetail');
+  if (!panel) return;
+  const scope = getAddFormDraftScope();
+  const enabled = dictionaryDetailMedia.matches && isEditableDictionaryView() && !editId && !isBulkDeleteMode;
+  const lookup = indexMap || (dictionaryListCache?.source === window.words ? dictionaryListCache.indexMap : null);
+  const find = id => lookup ? window.words[lookup.get(id)] : window.words.find(word => String(word.id) === id);
+  const selectionId = enabled && dictionaryDetailSelection?.scope === scope && find(dictionaryDetailSelection.id)
+    ? dictionaryDetailSelection.id : null;
+  if (!enabled || dictionaryDetailHover?.scope !== scope || !dictionaryDetailHover?.card.isConnected ||
+      !dictionaryHoverAvailable()) dictionaryDetailHover = null;
+  const hoverId = dictionaryDetailHover?.id;
+  const shownId = hoverId && find(hoverId) ? hoverId : selectionId;
+  const word = shownId && find(shownId);
+  const temporary = Boolean(word && shownId !== selectionId);
+  const wasTemporary = panel.dataset.preview === 'true';
+  panel.dataset.preview = String(temporary);
+  if (!hoverOnly) document.querySelectorAll('#list .word-card').forEach(card => {
+    const selected = card.dataset.id === selectionId;
+    card.classList.toggle('dictionary-detail-selected', selected);
+    card.setAttribute('aria-expanded', String(dictionaryDetailMedia.matches ? selected : card.classList.contains('show-example')));
+    if (dictionaryDetailMedia.matches) card.setAttribute('aria-controls', 'dictionaryWordDetail');
+    else card.removeAttribute('aria-controls');
+  });
+  const id = escapeHtml(shownId || '');
+  const markup = word ? `
+    <header class="dictionary-detail-header">
+      <div class="dictionary-detail-word">
+        <button type="button" class="star-btn ${word.starred ? 'active' : ''}" aria-label="كلمة صعبة" aria-pressed="${Boolean(word.starred)}" data-action="star" data-id="${id}"><i class="fas fa-star" aria-hidden="true"></i></button>
+        <h2 id="dictionaryDetailTitle" dir="ltr" lang="en" tabindex="-1">${escapeHtml(word.word)}</h2>
+        ${renderMasteryIndicator(word)}
+      </div>
+      <div class="dictionary-detail-actions">
+        <button type="button" class="icon-circle sound-btn" aria-label="نطق الكلمة" data-action="sound" data-id="${id}"><i class="fas fa-volume-up" aria-hidden="true"></i></button>
+        <button type="button" class="icon-circle edit-btn" aria-label="تعديل الكلمة" data-action="edit" data-id="${id}"><i class="fas fa-edit" aria-hidden="true"></i></button>
+        <button type="button" class="icon-circle del-btn" aria-label="حذف الكلمة" data-action="delete" data-id="${id}"><i class="fas fa-trash-alt" aria-hidden="true"></i></button>
+      </div>
+    </header>
+    <p class="meaning-text" dir="auto">${escapeHtml(wordDetailText(word.meaning))}</p>
+    ${word.category ? `<span class="cat-tag tag-${safeClassToken(word.category)}">${escapeHtml(word.category)}</span>` : ''}
+    ${word.partOfSpeech ? `<span class="pos-tag" dir="auto">${escapeHtml(word.partOfSpeech)}</span>` : ''}
+    ${renderWordCardDetails(word)}
+  ` : '';
+  if (dictionaryDetailMarkup !== markup) {
+    const slot = panel.parentElement;
+    const start = slot.getBoundingClientRect().height;
+    dictionaryDetailSizeAnimation?.cancel();
+    dictionaryDetailContentAnimation?.cancel();
+    const focused = !temporary && panel.contains(document.activeElement) ? document.activeElement.dataset.action : '';
+    dictionaryDetailMarkup = markup;
+    const animate = enabled && typeof slot.animate === 'function' && !dictionaryMotionMedia.matches;
+    const transitionTime = document.body.matches('.perf-turbo, .low-end-device') ? 130 : 185;
+    const hide = () => { panel.hidden = true; panel.replaceChildren(); };
+    if (word) {
+      panel.hidden = false;
+      panel.innerHTML = markup;
+      if (focused) panel.querySelector(`[data-action="${focused}"]`)?.focus({ preventScroll: true });
+    } else if (!animate) hide();
+    if (animate) {
+      const end = word ? slot.getBoundingClientRect().height : 0;
+      if (Math.abs(start - end) > 1) {
+        dictionaryDetailSizeAnimation = slot.animate([
+          { height: `${start}px`, overflow: 'clip', paddingBottom: 0 },
+          { height: `${end}px`, overflow: 'clip', paddingBottom: 0 },
+        ], { duration: transitionTime, easing: 'cubic-bezier(.2,.75,.25,1)' });
+      }
+      if (!panel.hidden) {
+        dictionaryDetailContentAnimation = panel.animate(word
+          ? [{ opacity: .52 }, { opacity: temporary ? .87 : 1 }]
+          : [{ opacity: .87 }, { opacity: 0 }], { duration: transitionTime, easing: 'ease-out' });
+        if (!word) dictionaryDetailContentAnimation.onfinish = hide;
+      }
+    }
+  } else if (word && wasTemporary !== temporary) {
+    dictionaryDetailContentAnimation?.cancel();
+  }
+  panel.querySelectorAll('.dictionary-detail-actions, .dictionary-detail-word .star-btn').forEach(node => {
+    node.inert = temporary || !word;
+  });
+}
+
+dictionaryDetailMedia.addEventListener('change', () => renderDictionaryWordDetail());
+dictionaryHoverMedia.addEventListener('change', resetDictionaryHover);
+window.addEventListener('lootlingua:auth-state', resetDictionaryHover);
+window.addEventListener('lootlingua:dictionary-navigation', () => {
+  clearTimeout(dictionaryHoverTimer);
+  dictionaryDetailHover = null;
+  dictionaryHoverScrollHome = null;
+  dictionaryPinnedScrollHome = null;
+  dictionaryDetailScrollRequest++;
+});
+
+{
+  const list = document.getElementById('list');
+  const workspace = document.querySelector('.dictionary-workspace');
+  const cardAt = node => node?.closest?.('#list .word-card[data-id]');
+  list.addEventListener('pointerover', event => {
+    const card = cardAt(event.target);
+    if (event.pointerType !== 'mouse' || !card || card.contains(event.relatedTarget) || !dictionaryHoverAvailable()) return;
+    const scope = getAddFormDraftScope();
+    const id = card.dataset.id;
+    clearTimeout(dictionaryHoverTimer);
+    dictionaryHoverTimer = setTimeout(() => {
+      if (!card.isConnected || card.dataset.id !== id || !dictionaryHoverAvailable() || getAddFormDraftScope() !== scope) return;
+      dictionaryDetailHover = { scope, id, card };
+      renderDictionaryWordDetail(undefined, { hoverOnly: true });
+      if (dictionaryDetailSelection?.scope !== scope || dictionaryDetailSelection.id !== id) {
+        void positionDictionaryDetail({ preview: true });
+      }
+    }, 100);
+  });
+  list.addEventListener('pointerout', event => {
+    if (event.pointerType !== 'mouse' || !cardAt(event.target) || cardAt(event.relatedTarget)) return;
+    clearTimeout(dictionaryHoverTimer);
+    dictionaryHoverTimer = setTimeout(resetDictionaryHover, 75);
+  });
+  document.addEventListener('pointerover', event => {
+    if (event.pointerType === 'mouse' && dictionaryDetailHover && !cardAt(event.target)) resetDictionaryHover();
+  });
+  window.addEventListener('blur', resetDictionaryHover);
+  const keepPosition = () => { dictionaryHoverScrollHome = null; dictionaryDetailScrollRequest++; };
+  workspace.addEventListener('wheel', keepPosition, { passive: true });
+  workspace.addEventListener('pointerdown', keepPosition, { passive: true });
+}
+
 function renderWordCard(w, query, indexMap) {
   const ri   = indexMap?.get(String(w.id)) ?? window.words.findIndex(x => x.id === w.id);
   const drag = isReorderMode
     ? `draggable="true" ondragstart="drag(event,${ri})" ondragover="allowDrop(event)" ondrop="drop(event,${ri})"`
     : '';
   const cls = ['word-card', isReorderMode ? 'reorder-mode-li' : '',
-               selectedIndices.includes(ri) ? 'selected-for-move' : '',
+               isReorderMode && selectedIndices.includes(ri) ? 'selected-for-move' : '',
                isBulkDeleteMode && bulkSelectedWordIds.has(String(w.id)) ? 'bulk-selected' : '',
                w.expanded ? 'show-example' : '']
     .filter(Boolean).join(' ');
@@ -161,10 +447,11 @@ function renderWordCard(w, query, indexMap) {
         </div>
         ${w.expanded ? renderWordCardDetails(w) : ''}
       </div>
-      ${isReorderMode
-        ? '<span style="font-size:20px;color:var(--text-gray);padding:0 8px;flex-shrink:0;">☰</span>'
-        : isBulkDeleteMode
-          ? `<span class="selection-state">${bulkSelectedWordIds.has(String(w.id)) ? 'محدد' : 'تحديد'}</span>`
+      ${isBulkDeleteMode
+          ? `<span class="dictionary-row-selection">
+              ${isReorderMode ? '<i class="fa-solid fa-grip-lines" aria-hidden="true"></i>' : ''}
+              <span class="selection-state" role="img" aria-label="${bulkSelectedWordIds.has(String(w.id)) ? 'محددة' : 'غير محددة'}"><i class="fa-solid fa-check" aria-hidden="true"></i></span>
+            </span>`
         : `<div class="actions">
              <button class="icon-circle sound-btn" aria-label="نطق الكلمة" data-tip="نطق" data-action="sound" data-id="${safeId}"><i class="fas fa-volume-up" aria-hidden="true"></i></button>
              ${returnToPersonalAction}
@@ -313,7 +600,7 @@ function renderDictionaryWindow(options = {}) {
   const search = document.getElementById('searchInput');
   const list = document.getElementById('list');
   if (!search || !list) return;
-  const query = search.value.toLowerCase().trim();
+  const { query, searchType } = readDictionaryListControls();
   const pages = isCustomWorldView() ? null : window.LootLinguaDictionaryPages?.current();
   const serverSorted = pages?.state().queryMode === dictionarySortMode && ['auto', 'newest', 'oldest'].includes(dictionarySortMode);
   const fullDataKey = pages && (query || currentFilter !== 'all' || dictionarySortMode !== 'auto' && !serverSorted)
@@ -326,8 +613,9 @@ function renderDictionaryWindow(options = {}) {
       if (dictionaryFullDataRequest === request) dictionaryFullDataRequest = null;
     });
   }
-  const searchType = document.getElementById('searchFilter')?.value || 'all';
   const snapshot = getDictionaryListSnapshot(query, searchType);
+  if (dictionarySelectAllRequest?.key && dictionarySelectAllRequest.key !== snapshot.key) window.cancelDictionarySelectAll();
+  if (isBulkDeleteMode) window.updateDictionarySelectAllUi();
   const listWasCleared = !list.querySelector('.word-card, .virtual-list-spacer');
   if (listWasCleared) dictionaryResizeObserver?.disconnect();
   list.classList.add('dictionary-windowed');
@@ -337,6 +625,23 @@ function renderDictionaryWindow(options = {}) {
     snapshot.heights = window.LootLinguaDictionaryWindow.createHeightIndex(snapshot.filtered.length);
   }
   dictionaryRenderWidth = width;
+  const listTop = list.getBoundingClientRect().top + window.scrollY;
+  let scrollY = typeof options.scrollYOverride === 'number' ? options.scrollYOverride : window.scrollY;
+  if (listWasCleared && typeof viewScrollY !== 'undefined' && typeof viewScrollY[getActiveDictionaryStorageScope()] === 'number') {
+    scrollY = options.scrollYOverride ?? viewScrollY[getActiveDictionaryStorageScope()];
+  }
+  if (dictionaryQueryOrigin?.scope !== snapshot.scope) dictionaryQueryOrigin = null;
+  let restoreQueryOrigin = false;
+  if (query && !dictionaryQueryOrigin) {
+    dictionaryQueryOrigin = { scope: snapshot.scope, top: scrollY };
+    const toolbarBottom = document.querySelector('.search-bar-row').getBoundingClientRect().bottom;
+    scrollY = Math.min(scrollY, Math.max(0, listTop - toolbarBottom - 8));
+    if (window.scrollY > scrollY) window.scrollTo({ top: scrollY, behavior: 'instant' });
+  } else if (!query && dictionaryQueryOrigin) {
+    scrollY = dictionaryQueryOrigin.top;
+    dictionaryQueryOrigin = null;
+    restoreQueryOrigin = true;
+  }
   if (!snapshot.filtered.length) {
     dictionaryResizeObserver?.disconnect();
     if (list.dataset.emptyKey !== snapshot.key || listWasCleared) {
@@ -346,22 +651,15 @@ function renderDictionaryWindow(options = {}) {
       list.dataset.emptyKey = snapshot.key;
     }
     wordVirtualState.total = 0;
+    renderDictionaryWordDetail(snapshot.indexMap);
     return;
   }
   delete list.dataset.emptyKey;
-  const listTop = list.getBoundingClientRect().top + window.scrollY;
-  let scrollY = typeof options.scrollYOverride === 'number' ? options.scrollYOverride : window.scrollY;
-  if (listWasCleared && typeof viewScrollY !== 'undefined' && typeof viewScrollY[getActiveDictionaryStorageScope()] === 'number') {
-    scrollY = options.scrollYOverride ?? viewScrollY[getActiveDictionaryStorageScope()];
-  }
-  if (snapshot.queryChanged) {
-    scrollY = Math.min(scrollY, Math.max(0, listTop - 100));
-    if (window.scrollY > scrollY) window.scrollTo({ top: scrollY, behavior: 'instant' });
-    snapshot.queryChanged = false;
-  }
   const range = snapshot.heights.range(Math.max(0, scrollY - listTop), window.innerHeight, 12);
   const displayWords = snapshot.filtered.slice(range.start, range.end);
   reconcileDictionaryCards(list, displayWords, snapshot, query, range.start, range.end);
+  if (restoreQueryOrigin) window.scrollTo({ top: scrollY, behavior: 'instant' });
+  renderDictionaryWordDetail(snapshot.indexMap);
   if (pages) {
     const buckets = [...new Set(displayWords.map(word => Math.floor(snapshot.indexMap.get(String(word.id)) / 80)))];
     const observed = query ? displayWords : buckets.slice(0, 2).flatMap(bucket => window.words.slice(bucket * 80, bucket * 80 + 80));
@@ -372,7 +670,11 @@ function renderDictionaryWindow(options = {}) {
 }
 
 function render(options = {}) {
+  if (isReorderMode) refreshDictionaryReorderDraft();
   updateDictionaryPageStatus();
+  const stats = document.getElementById('dictionaryQuickStats');
+  if (stats) stats.hidden = !isEditableDictionaryView();
+  if (isEditableDictionaryView()) renderProfileModalStats();
   const run = () => renderDictionaryWindow(options);
   return typeof window.withWordMasterySnapshot === 'function' ? window.withWordMasterySnapshot(run) : run();
 }
@@ -427,10 +729,12 @@ document.addEventListener('DOMContentLoaded', () => {
   list.addEventListener('keydown', (event) => {
     if ((event.key !== 'Enter' && event.key !== ' ') || !event.target.matches('.word-card')) return;
     event.preventDefault();
-    handleLiClick(Number(event.target.dataset.index), event.target);
+    if (isBulkDeleteMode) toggleBulkWordSelection(event.target.dataset.id);
+    else handleLiClick(Number(event.target.dataset.index), event.target, { focusDetail: true });
   });
 
-  list.addEventListener('click', (e) => {
+  document.querySelector('.dictionary-layout')?.addEventListener('click', (e) => {
+    if (!list.contains(e.target) && !e.target.closest('#dictionaryWordDetail')) return;
     const target = e.target.closest('[data-action]');
     if (!target) return;
 
@@ -515,6 +819,7 @@ function updateDictionaryPageStatus() {
 }
 window.addEventListener('lootlingua:dictionary-page-state', () => {
   updateDictionaryPageStatus();
+  if (currentView === 'personal') renderProfileModalStats();
   scheduleDictionaryPageCheck();
   if (currentView === 'personal') {
     const empty = document.querySelector('#list .dictionary-empty');

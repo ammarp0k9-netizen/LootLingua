@@ -23,6 +23,7 @@ const GUEST_PROFILE_DIRTY_KEYS = new Set([
   'lootlinguaActiveTitleId',
   'lootlinguaStreakFreezes',
   'lootlinguaFreezeSaves',
+  'lootlinguaDailyStreakState',
   'lootlinguaGameDictAdds',
   'lootlinguaPerfectQuizzes',
   'lootlinguaExtraChests',
@@ -186,9 +187,11 @@ function guestMigrationSnapshotFingerprint(snapshot) {
       dailyLootState: profile.dailyLootState || {},
       titlesState: profile.titlesState || {},
       activeTitleId: profile.activeTitleId || '',
+      ...(profile.avatar ? { avatar: profile.avatar, identityPhoto: profile.identityPhoto || null, displayName: profile.displayName || '' } : {}),
       dailyQuestState: profile.dailyQuestState || {},
       streakFreezes: profile.streakFreezes || 0,
       freezeSaves: profile.freezeSaves || 0,
+      streakState: profile.streakState || null,
       gameDictAdds: profile.gameDictAdds || 0,
       perfectQuizzes: profile.perfectQuizzes || 0,
       extraChests: profile.extraChests || [],
@@ -268,6 +271,7 @@ function markGuestMigrationCompleteFlag(user, status, snapshotId) {
 const LEGACY_GUEST_PROFILE_KEY = 'lootlingua:retained-guest-profile:v1';
 
 function purgeStaleGuestLocalData({ keepSearchTrial = false } = {}) {
+  localStorage.removeItem('lootlingua:identity:v1:guest');
   localStorage.removeItem(LEGACY_GUEST_PROFILE_KEY);
   localStorage.removeItem(getWordsStorageKey('normal', 'guest'));
   localStorage.removeItem(getWordsStorageKey('gamer', 'guest'));
@@ -342,6 +346,7 @@ function hasMeaningfulGuestLoot(snapshot) {
   const lootState = p.dailyLootState;
   if (lootState && ((Number(lootState.totalOpens) || 0) > 0 || (Number(lootState.streak) || 0) > 0)) return true;
   if (Array.isArray(p.addedGameWords) && p.addedGameWords.length > 0) return true;
+  if (p.avatar) return true;
   if (Array.isArray(p.extraChests) && p.extraChests.length > 0) return true;
   return false;
 }
@@ -492,8 +497,20 @@ function readPendingCustomWorldsFromStorage(uid) {
 }
 
 function writePendingCustomWorldsToStorage(worlds = [], uid) {
-  localStorage.setItem(getPendingCustomWorldsStorageKey(uid), JSON.stringify(Array.isArray(worlds) ? worlds : []));
+  try {
+    localStorage.setItem(getPendingCustomWorldsStorageKey(uid), JSON.stringify(Array.isArray(worlds) ? worlds : []));
+    window.LootLinguaOperations?.syncStorageFailure?.(getStorageUserId(uid), 'custom-worlds', false);
+  } catch (error) {
+    window.LootLinguaOperations?.syncStorageFailure?.(getStorageUserId(uid), 'custom-worlds', true);
+    throw error;
+  }
 }
+window.LootLinguaOperations?.setSyncSource?.('custom-worlds', uid => {
+  const worlds = readPendingCustomWorldsFromStorage(uid);
+  const rejected = worlds.filter(world => world.syncStatus === 'rejected');
+  return { pending: worlds.length - rejected.length, rejected: rejected.length,
+    rejections: rejected.map(world => ({ scope: 'custom-worlds', reason: world.lastSyncError })) };
+});
 
 function upsertPendingCustomWorld(world, error, uid) {
   if (!world?.id) return;
@@ -514,17 +531,55 @@ function clearPendingCustomWorld(worldId, uid) {
   writePendingCustomWorldsToStorage(pending, uid);
 }
 
+const removalWorldOutbox = window.LootLinguaOperations?.createOutbox?.('custom-world-remove', async item => {
+  if (typeof window.deleteCustomWorldFromCloud !== 'function') throw Object.assign(new Error('World storage is starting.'), { code: 'unavailable' });
+  const { worldId, action, base, wordIds } = item.payload;
+  const ok = await window.deleteCustomWorldFromCloud(worldId, { action, base, wordIds, propagate: true });
+  if (ok !== true) throw Object.assign(new Error('World removal was not confirmed.'), { code: 'failed-precondition' });
+}, {
+  onConfirmed(item) {
+    const { worldId } = item.payload;
+    clearPendingCustomWorld(worldId, item.owner);
+    removeCustomWorldWordsFromStorage(worldId, item.owner);
+    const remaining = readCustomWorldsFromStorage(item.owner).filter(world => String(world.id) !== String(worldId));
+    writeCustomWorldsToStorage(remaining, item.owner);
+  },
+});
+function isWorldRemovalPending(worldId, owner) {
+  return Boolean(removalWorldOutbox?.list(owner).some(item => !item.rejected && item.payload.worldId === String(worldId)));
+}
+window.isCustomWorldPendingSync = (worldId, owner) => readPendingCustomWorldsFromStorage(owner).some(world =>
+  String(world.id) === String(worldId) && world.syncStatus !== 'rejected' && !isWorldRemovalPending(worldId, owner));
+
+function queueCustomWorldRemoval(world, wordIds, action) {
+  if (!removalWorldOutbox || !world?.id) return false;
+  const worldId = String(world.id);
+  const base = { name: world.name, description: world.description, emoji: world.emoji };
+  removalWorldOutbox.enqueue('remove-world', { worldId, base, wordIds: [...new Set(wordIds.map(String))], action }, {
+    id: `${worldId}:${action}`, lane: worldId,
+  });
+  return true;
+}
+
 function mergeCloudAndPendingCustomWorlds(cloudWorlds = [], uid, options = {}) {
   const cloud = dedupeCustomWorlds(cloudWorlds);
-  const cloudIds = new Set(cloud.map(world => String(world.id)));
+  const worlds = new Map(cloud.map(world => [String(world.id), world]));
   const pending = readPendingCustomWorldsFromStorage(uid);
   const canConfirmSynced = options.confirmedServer === true;
-  const remainingPending = pending.filter(world => !cloudIds.has(String(world.id)) || !canConfirmSynced);
-  const unresolvedPending = pending.filter(world => !cloudIds.has(String(world.id)));
+  const remainingPending = pending.filter(world => {
+    const confirmed = worlds.get(String(world.id));
+    return !canConfirmSynced || !confirmed || !['name', 'description', 'emoji'].every(field => String(world[field] || '') === String(confirmed[field] || ''));
+  });
   if (remainingPending.length !== pending.length) {
     writePendingCustomWorldsToStorage(remainingPending, uid);
   }
-  return dedupeCustomWorlds([...cloud, ...unresolvedPending]).sort((a, b) => {
+  for (const world of remainingPending) {
+    if (world.syncStatus !== 'rejected') worlds.set(String(world.id), world);
+  }
+  for (const item of removalWorldOutbox?.list(getStorageUserId(uid)) || []) {
+    if (!item.rejected) worlds.delete(String(item.payload.worldId));
+  }
+  return [...worlds.values()].sort((a, b) => {
     const at = Date.parse(a.createdAt || '') || 0;
     const bt = Date.parse(b.createdAt || '') || 0;
     return at - bt;
@@ -532,29 +587,71 @@ function mergeCloudAndPendingCustomWorlds(cloudWorlds = [], uid, options = {}) {
 }
 
 let pendingCustomWorldRetryInFlight = false;
+let customWorldSyncTimer;
+function scheduleCustomWorldSync() {
+  clearTimeout(customWorldSyncTimer);
+  const user = window.auth?.currentUser;
+  if (!user || window.navigator?.onLine === false || !readPendingCustomWorldsFromStorage(user.uid).some(world => world.syncStatus !== 'rejected' && !isWorldRemovalPending(world.id, user.uid))) return;
+  customWorldSyncTimer = setTimeout(() => retryPendingCustomWorlds('scheduled'), Math.max(1000, window.LootLinguaCloudBackoff?.remaining() || 0));
+}
 async function retryPendingCustomWorlds(reason = 'manual') {
   const user = window.auth?.currentUser;
   if (!user || pendingCustomWorldRetryInFlight || typeof window.saveCustomWorldToCloud !== 'function') return;
-  const pending = readPendingCustomWorldsFromStorage(user.uid);
+  if (window.LootLinguaCloudBackoff?.reason?.()) { scheduleCustomWorldSync(); return; }
+  const pending = readPendingCustomWorldsFromStorage(user.uid).filter(world => world.syncStatus !== 'rejected' && !isWorldRemovalPending(world.id, user.uid));
   if (!pending.length) return;
   pendingCustomWorldRetryInFlight = true;
-  console.info('[LootLingua customWorlds] retry pending worlds', { reason, uid: user.uid, count: pending.length });
+  const generation = Number(window.__lootlinguaAuthGeneration) || 0;
+  const current = () => user.uid === window.auth?.currentUser?.uid && (Number(window.__lootlinguaAuthGeneration) || 0) === generation;
+  const ops = window.LootLinguaOperations;
+  const work = async lock => {
+    if (!lock || !current()) return;
+    ops?.syncActivity?.(user.uid, 'custom-worlds', { active: true });
   try {
     for (const world of pending) {
-      const ok = await window.saveCustomWorldToCloud(world);
-      if (ok === true) clearPendingCustomWorld(world.id, user.uid);
-      else upsertPendingCustomWorld(world, window.__lastCustomWorldSaveError || 'retry-failed', user.uid);
+      if (!current()) return;
+      if (isWorldRemovalPending(world.id, user.uid)) continue;
+      const latest = () => readPendingCustomWorldsFromStorage(user.uid).find(item => item.id === world.id);
+      if (latest()?.pendingAt !== world.pendingAt) continue;
+      try {
+        await window.LootLinguaCloudBackoff?.assertAvailable?.();
+        const ok = await window.saveCustomWorldToCloud(world, { reconcile: true, propagate: true });
+        if (current() && ok === true && latest()?.pendingAt === world.pendingAt) clearPendingCustomWorld(world.id, user.uid);
+      } catch (error) {
+        const backoff = window.LootLinguaCloudBackoff;
+        const failure = backoff?.classify?.(error);
+        if (failure?.temporary) { backoff.pause(error); scheduleCustomWorldSync(); break; }
+        if (current() && latest()?.pendingAt === world.pendingAt) {
+          const pending = readPendingCustomWorldsFromStorage(user.uid).map(row => row === world || row.id === world.id
+            ? { ...row, syncStatus: 'rejected', lastSyncError: failure?.reason || 'unexpected' } : row);
+          writePendingCustomWorldsToStorage(pending, user.uid);
+        }
+      }
     }
+    if (!current()) return;
     const merged = mergeCloudAndPendingCustomWorlds(customWorlds, user.uid);
     customWorlds = merged;
     writeCustomWorldsToStorage(customWorlds, user.uid);
     renderCustomWorldCards();
   } finally {
-    pendingCustomWorldRetryInFlight = false;
+    ops?.syncActivity?.(user.uid, 'custom-worlds', {});
   }
+  };
+  try {
+    if (window.navigator?.locks) await window.navigator.locks.request('lootlingua:custom-worlds:' + user.uid, { ifAvailable: true }, work);
+    else await work(true);
+  } finally { pendingCustomWorldRetryInFlight = false; }
 }
 window.retryPendingCustomWorlds = retryPendingCustomWorlds;
 window.addEventListener('online', () => retryPendingCustomWorlds('online'));
+window.addEventListener('lootlingua:cloud-capacity-change', scheduleCustomWorldSync);
+window.addEventListener('storage', event => {
+  const uid = window.auth?.currentUser?.uid;
+  if (uid && event.key === getPendingCustomWorldsStorageKey(uid)) {
+    window.LootLinguaOperations?.syncNotify?.();
+    scheduleCustomWorldSync();
+  }
+});
 
 function getCustomWorldWordsStorageKey(worldId, uid) {
   return `${WORDS_CUSTOM_PREFIX}${getStorageUserId(uid)}_${String(worldId || '')}`;
@@ -568,6 +665,24 @@ function readCustomWorldWordsFromStorage(worldId, uid) {
   } catch {
     return [];
   }
+}
+
+function hasPrivateWorldWordsCache(worldId, uid) {
+  try { return localStorage.getItem(getCustomWorldWordsStorageKey(worldId, uid)) !== null; }
+  catch (_) { return false; }
+}
+
+function getPrivateWorldCompleteKey(worldId, uid) {
+  return 'lootlingua:complete:' + getCustomWorldWordsStorageKey(worldId, uid);
+}
+
+function getActivePrivateWorldWordCount() {
+  const uid = window.auth?.currentUser?.uid;
+  if (!uid) return window.words.length;
+  try {
+    const complete = localStorage.getItem(getPrivateWorldCompleteKey(activeCustomWorldId, uid)) === '1';
+    return complete && hasPrivateWorldWordsCache(activeCustomWorldId, uid) ? window.words.length : '—';
+  } catch (_) { return '—'; }
 }
 
 function writeCustomWorldWordsToStorage(worldId, words = window.words, uid) {
@@ -591,6 +706,7 @@ function writeCustomWorldWordsToStorage(worldId, words = window.words, uid) {
 function removeCustomWorldWordsFromStorage(worldId, uid) {
   if (!worldId) return;
   localStorage.removeItem(getCustomWorldWordsStorageKey(worldId, uid));
+  localStorage.removeItem(getPrivateWorldCompleteKey(worldId, uid));
 }
 
 function isCustomWorldView() {
@@ -617,6 +733,8 @@ function writeActiveWordsToStorage(words = window.words, uid) {
 function getActiveCustomWorld() {
   return customWorlds.find(world => String(world.id) === String(activeCustomWorldId)) || null;
 }
+
+window.getActiveCustomWorldId = () => isCustomWorldView() ? String(activeCustomWorldId) : '';
 
 window.isActiveCustomWorld = function(worldId) {
   return isCustomWorldView() && String(activeCustomWorldId) === String(worldId);
@@ -669,7 +787,9 @@ window.loadGuestDictionaryState = function({ renderView = true } = {}) {
 window.applyCustomWorldsFromCloud = function(worlds, meta = {}) {
   const uid = window.auth?.currentUser?.uid;
   const confirmedServer = meta.fromCache === false && meta.hasPendingWrites === false;
+  const activeWorld = isCustomWorldView() ? getActiveCustomWorld() : null;
   customWorlds = mergeCloudAndPendingCustomWorlds(worlds, uid, { confirmedServer });
+  if (activeWorld && !confirmedServer && !getActiveCustomWorld()) customWorlds.push(activeWorld);
   writeCustomWorldsToStorage(customWorlds, uid);
   renderCustomWorldCards();
   if (isCustomWorldView() && !getActiveCustomWorld()) {
@@ -683,22 +803,43 @@ window.applyCustomWorldsFromCloud = function(worlds, meta = {}) {
     refreshQuizSettingsSummary();
   }
   retryPendingCustomWorlds('worlds-snapshot');
+  window.dispatchEvent(new CustomEvent('lootlingua:custom-worlds-updated', { detail: { uid, confirmedServer } }));
 };
 
-window.applyCustomWorldWordsFromSnapshot = function(worldId, cloudWords) {
+window.applyCustomWorldWordsFromSnapshot = function(worldId, cloudWords, meta = {}) {
+  const uid = window.auth?.currentUser?.uid;
+  const unconfirmed = meta.listener && meta.fromCache;
+  // The SDK cache may only hold part of the collection. Prefer our last
+  // complete snapshot and never promote a partial result to a full count.
+  if (unconfirmed && (hasPrivateWorldWordsCache(worldId, uid) || !cloudWords.length)) return;
+  const projected = window.LootLinguaDictionarySync?.project(cloudWords, uid, worldId, meta.fromCache === true) || cloudWords;
+  const rememberComplete = () => {
+    if (!meta.listener || unconfirmed) return;
+    try {
+      const key = getPrivateWorldCompleteKey(worldId, uid);
+      if (localStorage.getItem(key) !== '1') localStorage.setItem(key, '1');
+    } catch (_) {}
+  };
   if (!window.isActiveCustomWorld(worldId)) {
-    writeCustomWorldWordsToStorage(worldId, applyStoredWordOrder(cloudWords), window.auth?.currentUser?.uid);
+    if (!unconfirmed) {
+      writeCustomWorldWordsToStorage(worldId, applyStoredWordOrder(cloudWords), uid);
+      rememberComplete();
+    }
     return;
   }
   loadDictionarySortPrefs();
   const prev = Array.isArray(window.words) ? window.words : [];
-  let normalized = applyStoredWordOrder(cloudWords);
+  let normalized = applyStoredWordOrder(projected);
   if (dictionarySortMode !== 'auto') {
     normalized = sortDictionaryWords(normalized);
   }
   window.words = normalized;
-  writeCustomWorldWordsToStorage(worldId, normalized, window.auth?.currentUser?.uid);
+  if (!unconfirmed) {
+    writeCustomWorldWordsToStorage(worldId, projected === cloudWords ? normalized : applyStoredWordOrder(cloudWords), uid);
+    rememberComplete();
+  }
   const needsFullRender = wordsSnapshotNeedsFullRender(prev, normalized) || isReorderMode || isBulkDeleteMode;
+  if (!needsFullRender) renderProfileModalStats();
   if (needsFullRender) {
     renderLimit = 20;
     render();

@@ -101,7 +101,8 @@ function handleEscapeShortcut(e) {
 }
 
 document.addEventListener('keydown', function(e) {
-  if (e.defaultPrevented || window.__lootlinguaRunnerInputActive || window.__entryExperienceActive || document.getElementById('journeyAuthPrompt')) return;
+  if (e.defaultPrevented || window.__lootlinguaRunnerInputActive || window.__entryExperienceActive ||
+      window.LootLinguaGateLessonView?.isOpen?.() || document.getElementById('journeyAuthPrompt')) return;
   if (currentView === 'admin' && e.altKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
     e.preventDefault();
     return;
@@ -131,7 +132,7 @@ document.addEventListener('keydown', function(e) {
   const active = document.activeElement;
   if (active.id === 'wordInput') { e.preventDefault(); window.fetchSuggestions(); }
   else if (active.id === 'scrambleInput') { e.preventDefault(); submitScrambleAnswer(); }
-  else if (!['INPUT','TEXTAREA','BUTTON','SELECT'].includes(active.tagName)) {
+  else if (!['INPUT','TEXTAREA','BUTTON','SELECT','SUMMARY'].includes(active.tagName)) {
     e.preventDefault();
     document.getElementById('addBtn')?.click();
   }
@@ -140,6 +141,12 @@ document.addEventListener('keydown', function(e) {
 // ═══════════════════════════════════════════════════════
 // Init
 // ═══════════════════════════════════════════════════════
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && (window._profileLoaded || !hasSignedInUser())) checkAndUpdateStreak();
+});
+window.addEventListener('focus', () => {
+  if (window._profileLoaded || !hasSignedInUser()) checkAndUpdateStreak();
+});
 window.onload = function() {
   if ('speechSynthesis' in window) {
     window.speechSynthesis.getVoices();
@@ -148,8 +155,6 @@ window.onload = function() {
   }
   // Gamification init
   bootstrapThemeNotificationKeysOnce();
-  // checkAndUpdateStreak يشتغل هنا فقط لو مش مسجل دخول
-  // لو مسجل دخول، يشتغل بعد loadProfileFromCloud (في index.html)
   loadTheme();
   renderXPBar();
   syncHeroAvatar();
@@ -160,11 +165,11 @@ window.onload = function() {
   updateDailyQuestsBadge();
   window.LootLinguaEntryExperienceController?.init();
   handleInitialRouting();
-  // استدعيها بعد تأخير 0 عشان تعطي Firebase فرصة
-  // لو المستخدم مش مسجل دخول، ستشتغل مباشرة
-  setTimeout(() => {
-    if (!window._profileLoaded) checkAndUpdateStreak();
-  }, 1200);
+  if (window.auth?.authStateReady) {
+    window.auth.authStateReady().then(() => {
+      if (!hasSignedInUser()) checkAndUpdateStreak();
+    }).catch(() => {});
+  } else if (!hasSignedInUser()) checkAndUpdateStreak();
   refreshFeatureUnlockUI();
 };
 

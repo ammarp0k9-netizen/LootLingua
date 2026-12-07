@@ -1,3 +1,7 @@
+import { GUIDE_TOUR, mergeGuideCoverage } from './guide-coverage.mjs?v=identity-1';
+import { recordDailyStreak, settleDailyStreak, streakCalendar, streakTimeZone } from './daily-streak.mjs?v=streak-days-1';
+import { normalizeIdentity, adoptGuestIdentity } from './identity-policy.mjs';
+
 // Profile synchronization operations are not XP awards. XP remains owned by
 // the existing XP-event transactions; only a receipted guest import can seed it.
 import { purchaseRunnerItem, runnerUnlocks } from './runner-shop.mjs?v=20261114-runner-shop-1';
@@ -11,12 +15,42 @@ function calendarTime(day) {
   const date = new Date(`${day}T12:00:00Z`);
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day ? date.getTime() : NaN;
 }
+
+function streakSettlementDay(profile) {
+  const settled = profile.streakState?.settledThrough;
+  return Number.isFinite(calendarTime(settled)) && settled > profile.lastActivityDate
+    ? settled : profile.lastActivityDate;
+}
+
+function mergeGuestStreak(profile, guest) {
+  const guestDay = calendarTime(guest.lastActivityDate);
+  if (!Number.isFinite(guestDay)) return;
+  const savedDay = calendarTime(profile.lastActivityDate);
+  const guestSettlement = streakSettlementDay(guest);
+  const savedSettlement = streakSettlementDay(profile);
+  // Keep the streak and its calendar together. For the same learning day,
+  // use the more recent settlement so already-protected days aren't charged again.
+  const sameDayWithNewerState = guestDay === savedDay && (
+    guestSettlement > savedSettlement ||
+    (guestSettlement === savedSettlement && number(guest.dailyStreak) > number(profile.dailyStreak))
+  );
+  if (Number.isFinite(savedDay) && guestDay <= savedDay && !sameDayWithNewerState) return;
+  profile.lastActivityDate = guest.lastActivityDate;
+  profile.dailyStreak = number(guest.dailyStreak);
+  profile.streakState = {
+    settledThrough: guestSettlement,
+    timeZone: streakTimeZone(guest, streakTimeZone(profile)),
+  };
+}
 export const PROFILE_SYNC_VERSION = 1;
 export const TREASURE_CAPACITY = 4;
 export const TREASURE_TYPES = Object.freeze({
   training: Object.freeze({ label: 'تدريب', minutes: 20, minXP: 7, maxXP: 11, freezeChance: .08 }),
   mastery: Object.freeze({ label: 'إتقان', minutes: 60, minXP: 13, maxXP: 20, freezeChance: .12 }),
   station: Object.freeze({ label: 'محطة', minutes: 180, minXP: 22, maxXP: 30, freezeChance: .18 }),
+  bronze: Object.freeze({ label: 'برونزي', tone: '#b97744', minutes: 30, minXP: 0, maxXP: 1, minCoins: 18, maxCoins: 28, freezeChance: .005 }),
+  silver: Object.freeze({ label: 'فضي', tone: '#9eb7c9', minutes: 240, minXP: 1, maxXP: 2, minCoins: 38, maxCoins: 58, freezeChance: .01 }),
+  gold: Object.freeze({ label: 'ذهبي', tone: '#e9bf62', minutes: 1440, minXP: 2, maxXP: 4, minCoins: 80, maxCoins: 110, freezeChance: .025 }),
 });
 
 export function treasureChests(profile) {
@@ -47,14 +81,19 @@ function treasureCommand(profile, intent, context, effects) {
     const chest = chests.find(item => item.id === intent.chestId);
     if (!chest || context.consumedExtraIds?.has(chest.id)) return 'extra-chest-unavailable';
     if (chest.readyAt > now) return 'extra-chest-waiting';
-    const policy = TREASURE_TYPES[chest.kind];
+    const policy = TREASURE_TYPES[chest.runnerKind || chest.kind];
+    if (!policy) return 'invalid-chest';
     if (!Number.isInteger(chest.xp) || chest.xp < policy.minXP || chest.xp > policy.maxXP ||
         ![0, 1].includes(chest.freezes)) return 'invalid-chest';
+    const coins = Number(chest.coins) || 0;
+    if (policy.minCoins && (!Number.isSafeInteger(coins) || coins < policy.minCoins || coins > policy.maxCoins)) return 'invalid-chest';
+    if (chest.freezes) updateStreak(profile, { ...intent, streakAt: intent.streakAt || now }, effects, false);
     profile.userXP = number(profile.userXP) + chest.xp;
     profile.streakFreezes = number(profile.streakFreezes) + chest.freezes;
+    if (coins) profile.runnerCoins = number(profile.runnerCoins) + coins;
     profile.extraChests = stored.filter(item => item.id !== chest.id);
     effects.consumedExtraId = chest.id;
-    effects.reward = { xp: chest.xp, freezes: chest.freezes };
+    effects.reward = { xp: chest.xp, freezes: chest.freezes, ...(coins ? { coins } : {}) };
     return '';
   }
   if (chests.length >= TREASURE_CAPACITY) return 'treasure-full';
@@ -66,7 +105,18 @@ function treasureCommand(profile, intent, context, effects) {
     return '';
   }
   let kind, id;
-  if (type === 'treasure-training') {
+  if (type === 'treasure-runner') {
+    if (!Number.isFinite(calendarTime(intent.day)) || !['bronze','silver','gold'].includes(intent.kind) ||
+        typeof intent.runId !== 'string' || !/^[a-zA-Z0-9-]{8,80}$/.test(intent.runId) ||
+        ![0,1].includes(intent.pickupIndex) || !Number.isSafeInteger(intent.distance) || intent.distance < 650) return 'runner-chest-invalid';
+    id = `runner:${intent.runId}:${intent.pickupIndex}`;
+    const finds = state.runnerFinds || {};
+    if (finds.day > intent.day || finds.events?.includes(id)) return 'runner-chest-already-earned';
+    const events = finds.day === intent.day ? finds.events || [] : [];
+    if (events.length >= 2) return 'runner-chest-daily-limit';
+    kind = intent.kind;
+    state.runnerFinds = { day: intent.day, events: [...events, id] };
+  } else if (type === 'treasure-training') {
     if (!Number.isFinite(calendarTime(intent.day))) return 'invalid-chest';
     if (!['runner', 'bots'].includes(intent.game) || !Number.isSafeInteger(intent.score) ||
         intent.score < (intent.game === 'runner' ? 3 : 1)) return 'training-not-qualified';
@@ -86,9 +136,14 @@ function treasureCommand(profile, intent, context, effects) {
   if (![intent.xpRoll, intent.freezeRoll].every(roll => Number.isFinite(roll) && roll >= 0 && roll < 1)) return 'invalid-chest';
   const policy = TREASURE_TYPES[kind];
   profile.extraChests = [...stored, {
-    id, kind, slot: treasureSlots(profile).indexOf(null), readyAt: now + policy.minutes * 60000,
+    // Older open tabs must still count these in the SAME four-slot vault.
+    // They recognize training, while current clients resolve the runner tier.
+    id, kind: type === 'treasure-runner' ? 'training' : kind,
+    ...(type === 'treasure-runner' ? { runnerKind: kind } : {}),
+    slot: treasureSlots(profile).indexOf(null), readyAt: now + policy.minutes * 60000,
     xp: policy.minXP + Math.floor(intent.xpRoll * (policy.maxXP - policy.minXP + 1)),
     freezes: intent.freezeRoll < policy.freezeChance ? 1 : 0,
+    ...(policy.minCoins ? { coins: policy.minCoins + Math.floor(intent.xpRoll * (policy.maxCoins - policy.minCoins + 1)) } : {}),
   }];
   profile.extraChestState = state;
   return '';
@@ -96,6 +151,7 @@ function treasureCommand(profile, intent, context, effects) {
 // Onboarding completion is monotonic across devices; replaying an older tour
 // checkpoint must never reopen a completed tour.
 export function mergeOnboardingProgress(tour, left, right) {
+  if (tour === GUIDE_TOUR) return mergeGuideCoverage(left, right);
   if (tour === 'public-world-guide') {
     const normalize = value => {
       const phases = ['choosing-world', 'awaiting-first-gate', 'first-gate-opened', 'awaiting-quiz-cta', 'completed'];
@@ -136,6 +192,7 @@ export function mergeOnboardingProgress(tour, left, right) {
 }
 export function profileOperationId(intent) {
   if (intent.type === 'learning-day') return `learning-day:${intent.day}`;
+  if (intent.type === 'streak-check') return `streak-check:${intent.day}`;
   if (intent.eventId) return `${intent.type}:${intent.eventId}`;
   return null;
 }
@@ -145,19 +202,14 @@ export function previousCalendarDay(day, amount = 1) {
   date.setUTCDate(date.getUTCDate() - amount);
   return date.toISOString().slice(0, 10);
 }
-function learn(profile, day, advanceAfterFreeze = true) {
-  if (!Number.isFinite(calendarTime(day)) || day <= String(profile.lastActivityDate || '')) return false;
-  const last = profile.lastActivityDate || '';
-  const missed = Math.floor((calendarTime(day) - calendarTime(last)) / 86400000) - 1;
-  if (missed === 0) profile.dailyStreak = number(profile.dailyStreak) + 1;
-  else if (missed > 0 && Number.isFinite(missed) && number(profile.streakFreezes) >= missed) {
-    profile.streakFreezes = number(profile.streakFreezes) - missed;
-    profile.freezeSaves = number(profile.freezeSaves) + missed;
-    profile.dailyStreak = Math.max(1, number(profile.dailyStreak)) + (advanceAfterFreeze ? 1 : 0);
-  } else profile.dailyStreak = 1;
-  profile.lastActivityDate = day;
-  profile.maxStreak = Math.max(number(profile.maxStreak), profile.dailyStreak);
-  return true;
+function updateStreak(profile, intent, effects, learning) {
+  const timeZone = streakTimeZone(profile, intent.streakTimeZone);
+  const at = Number(intent.streakAt);
+  const day = Number.isSafeInteger(at) && at > 0 && at <= 8640000000000000 ? streakCalendar(at, timeZone).today : intent.day;
+  const used = learning
+    ? recordDailyStreak(profile, day, timeZone, intent.advanceAfterFreeze !== false)
+    : settleDailyStreak(profile, day, timeZone);
+  if (used) effects.streakFreezesUsed = used;
 }
 function quest(profile, day, patch) {
   if (!dayPattern.test(day || '')) return;
@@ -210,7 +262,17 @@ export function applyProfileIntent(remote, intent, context = {}) {
   let reason = '';
   const effects = {};
   switch (intent.type) {
+    case 'identity': {
+      try {
+        const identity = normalizeIdentity(intent);
+        profile.displayName = identity.displayName;
+        profile.avatar = identity.avatar;
+        effects.identityPhoto = identity.photo;
+      } catch (_) { reason = 'identity/invalid'; }
+      break;
+    }
     case 'treasure-training':
+    case 'treasure-runner':
     case 'treasure-achievement':
     case 'treasure-recover':
     case 'treasure-open':
@@ -251,7 +313,8 @@ export function applyProfileIntent(remote, intent, context = {}) {
       profile[intent.field] = balance;
       break;
     }
-    case 'learning-day': learn(profile, intent.day, intent.advanceAfterFreeze !== false); break;
+    case 'streak-check': updateStreak(profile, intent, effects, false); break;
+    case 'learning-day': updateStreak(profile, intent, effects, true); break;
     case 'quiz-activity': {
       if (!dayPattern.test(intent.day || '') || !(number(intent.answers) > 0)) { reason = 'invalid-activity'; break; }
       if (number(intent.personalAt)) profile.lastPersonalTrustedQuizAt = Math.max(number(profile.lastPersonalTrustedQuizAt), number(intent.personalAt));
@@ -260,7 +323,7 @@ export function applyProfileIntent(remote, intent, context = {}) {
         profile.perfectQuizzes = number(profile.perfectQuizzes) + 1;
         quest(profile, intent.day, { flags: { perfectQuiz: true } });
       }
-      learn(profile, intent.day, intent.advanceAfterFreeze !== false);
+      updateStreak(profile, intent, effects, true);
       break;
     }
     case 'counter-delta':
@@ -295,7 +358,10 @@ export function applyProfileIntent(remote, intent, context = {}) {
       profile.quizExposureHistory = [...byId.values()].sort((a, b) => number(b.at) - number(a.at)).slice(0, 3);
       break;
     }
-    case 'loot-open': reason = lootOpen(profile, intent); break;
+    case 'loot-open':
+      if (intent.reward?.type === 'freeze') updateStreak(profile, { ...intent, streakAt: intent.at }, effects, false);
+      reason = lootOpen(profile, intent);
+      break;
     case 'loot-progress': {
       const loot = { ...(profile.dailyLootState || {}) };
       const lockId = number(loot.lockStartedAt) || number(loot.lastOpenAt);
@@ -338,10 +404,13 @@ export function applyProfileIntent(remote, intent, context = {}) {
         profile.lastPersonalTrustedQuizAt = Math.max(number(profile.lastPersonalTrustedQuizAt), number(guest.lastPersonalTrustedQuizAt));
       }
       if (guest.lootBots) profile.lootBots = mergeBotsProgress(profile.lootBots, guest.lootBots);
-      if (String(guest.lastActivityDate || '') > String(profile.lastActivityDate || '')) {
-        profile.lastActivityDate = guest.lastActivityDate;
-        profile.dailyStreak = number(guest.dailyStreak);
+      const identity = adoptGuestIdentity(profile, guest);
+      if (identity) {
+        profile.displayName = identity.displayName;
+        profile.avatar = identity.avatar;
+        effects.identityPhoto = identity.photo;
       }
+      mergeGuestStreak(profile, guest);
       for (const [day, amount] of Object.entries(guest.activityMap || {})) profile.activityMap = { ...(profile.activityMap || {}), [day]: Math.max(number(profile.activityMap?.[day]), number(amount)) };
       profile.addedGameWords = unique([...(profile.addedGameWords || []), ...(guest.addedGameWords || [])]);
       const titles = applyProfileIntent(profile, { type: 'titles', state: guest.titlesState || {} }).profile;
@@ -360,10 +429,11 @@ export function applyProfileIntent(remote, intent, context = {}) {
           return slot < 0 ? item : { ...item, slot };
         });
         const present = new Set(profile.extraChests.map(item => item.id));
-        const transferred = new Map([...(current.transferred || []), ...(incoming.transferred || []), ...overflow]
+        const transferred = new Map([...(current.transferred || []), ...(incoming.transferred || []), ...overflow.filter(item => !String(item.id).startsWith('runner:'))]
           .filter(item => item?.id && !present.has(item.id) && !context.consumedExtraIds?.has(item.id))
           .map(item => [item.id, item]));
         profile.extraChestState = {
+          runnerFinds: mergeRunnerFinds(current.runnerFinds, incoming.runnerFinds),
           trainingDay: [current.trainingDay || '', incoming.trainingDay || ''].sort().at(-1),
           achievements: { ...current.achievements, ...incoming.achievements },
           transferred: [...transferred.values()],
@@ -384,6 +454,10 @@ export function applyProfileIntent(remote, intent, context = {}) {
     default: reason = 'unsupported-intent';
   }
   return { profile: reason ? copy(remote || {}) : profile, applied: !reason && JSON.stringify(profile) !== before, reason, effects: reason ? {} : effects };
+}
+function mergeRunnerFinds(left = {}, right = {}) {
+  const day = [left.day || '', right.day || ''].sort().at(-1);
+  return { day, events: unique([...(left.day === day ? left.events || [] : []), ...(right.day === day ? right.events || [] : [])]).slice(0,2) };
 }
 
 function mergeBotsProgress(saved = {}, incoming = {}) {

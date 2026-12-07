@@ -106,7 +106,10 @@ document.addEventListener('focusin', (e) => {
 });
 
 function setQuizImmersive(active) {
-  document.body.classList.toggle('quiz-active', Boolean(active));
+  const immersive = Boolean(active);
+  const before = document.body.classList.contains('quiz-active');
+  document.body.classList.toggle('quiz-active', immersive);
+  if (before !== immersive) window.dispatchEvent(new CustomEvent('lootlingua:quiz-mode-changed'));
 }
 
 function serializeActiveQuizSession() {
@@ -128,7 +131,12 @@ function saveActiveQuizSession() {
   const session = serializeActiveQuizSession();
   if (!session || !isVerifiedQuizMode(session.mode)) return;
   if (hasSignedInUser()) {
-    window.saveActiveQuizSessionToCloud?.(session);
+    try {
+      if (!window.stageActiveQuizCheckpoint?.(session)) window.saveActiveQuizSessionToCloud?.(session);
+    } catch (error) {
+      console.error('[Quiz] Local checkpoint could not be saved.', error?.name);
+      window.saveActiveQuizSessionToCloud?.(session);
+    }
   } else {
     localStorage.setItem(ACTIVE_QUIZ_SESSION_KEY, JSON.stringify(session));
     if (typeof markGuestDataDirty === 'function') markGuestDataDirty();
@@ -138,6 +146,7 @@ function saveActiveQuizSession() {
 async function loadStoredActiveQuizSession() {
   if (hasSignedInUser() && typeof window.loadActiveQuizSessionFromCloud === 'function') {
     const cloudSession = await window.loadActiveQuizSessionFromCloud();
+    if (isQuizResultAwaitingSave(cloudSession) && window.queueCompletedQuizResult?.(cloudSession)) return null;
     if (cloudSession) return cloudSession;
     const uid = window.auth?.currentUser?.uid;
     const backupKey = uid ? `lootlingua:migrated-quiz-draft:${uid}` : '';
@@ -157,8 +166,10 @@ function quizDraftWordCount(session) {
 }
 
 function isQuizResultAwaitingSave(session) {
-  return Number(session.quizIndex) === quizDraftWordCount(session) &&
-    Array.isArray(session.quizSessionResults) && session.quizSessionResults.length > 0;
+  return Boolean(session && isVerifiedQuizMode(session.mode) && session.words?.length &&
+    (Number(session.quizIndex) >= quizDraftWordCount(session) ||
+      (session.mode === 'timeAttack' && session.timeAttackHp === 0)) &&
+    Array.isArray(session.quizSessionResults) && session.quizSessionResults.length > 0);
 }
 
 function isResumableQuizSession(session) {
@@ -170,7 +181,12 @@ function isResumableQuizSession(session) {
 
 function clearActiveQuizSessionStorage() {
   localStorage.removeItem(ACTIVE_QUIZ_SESSION_KEY);
-  if (hasSignedInUser()) window.clearActiveQuizSessionFromCloud?.();
+  if (hasSignedInUser()) {
+    const id = activeQuizSession?.id || window.__pendingQuizResumeSession?.id;
+    try {
+      if (!window.stageActiveQuizCheckpoint?.(null, id)) window.clearActiveQuizSessionFromCloud?.();
+    } catch (error) { console.error('[Quiz] Could not persist the closed checkpoint.', error?.name); }
+  }
 }
 
 function showQuizResumePrompt() {
@@ -314,9 +330,36 @@ function applyStoredQuizSession(session) {
   return true;
 }
 
-window.resumeActiveQuizSession = function() {
-  hideQuizResumePrompt();
+async function canOpenGateQuiz(source, stored = false) {
+  const lesson = window.LootLinguaGateLesson;
+  if (!lesson?.hasGateIntent(source)) return true;
+  const context = lesson.gateContext(source) || lesson.gateContext(source?.officialReviewGate);
+  if (!context) return false;
+  const owner = window.auth?.currentUser?.uid;
+  if (stored && owner && window.LootLinguaCloudBackoff?.reason?.() && window.hasLocalQuizCheckpoint?.(source?.id)) {
+    const local = window.LootLinguaGateLessonView?.status?.(context);
+    if (lesson.complete(local?.state)) return true;
+  }
+  try {
+    const access = await window.LootLinguaJourneyCloud.getGateLessonAccess(context, stored ? { session: source } : {});
+    if (owner !== window.auth?.currentUser?.uid) return false;
+    if (access.compatibilityResume) {
+      const saved = await window.saveActiveQuizSessionToCloud?.(source);
+      if (!saved) showToast('تعذّرت مزامنة المحاولة. حاول مرة ثانية، مسودتك لسه محفوظة.', 'warning');
+      return Boolean(saved);
+    }
+    if (access.allowed) return true;
+  } catch (_) {}
+  showToast('أكمل تعلّم كلمات البوابة أولًا.', 'info');
+  return false;
+}
+
+window.resumeActiveQuizSession = async function() {
   const saved = window.__pendingQuizResumeSession;
+  const owner = window.auth?.currentUser?.uid || '';
+  if (window.LootLinguaGateLesson?.hasGateIntent(saved) && !await canOpenGateQuiz(saved, true)) return false;
+  if (owner !== (window.auth?.currentUser?.uid || '') || saved !== window.__pendingQuizResumeSession) return false;
+  hideQuizResumePrompt();
   const finishSavedResult = !activeQuizSession && saved && applyStoredQuizSession(saved) &&
     isQuizResultAwaitingSave(saved);
   if (!activeQuizSession) return;
@@ -545,7 +588,8 @@ function getQuizSourceLoadKey(ownerId, scope) {
 function readQuizSourceRawWords(scope = currentQuizSource, ownerId = getQuizSourceOwnerId()) {
   const source = quizCore.parseSourceScope(scope);
   if (source.sourceType === 'private-world') {
-    return readCustomWorldWordsFromStorage(source.sourceId, ownerId);
+    const rows = readCustomWorldWordsFromStorage(source.sourceId, ownerId);
+    return window.LootLinguaDictionarySync?.project(rows, ownerId, source.sourceId, true) || rows;
   }
   return readWordsFromStorage('normal', ownerId);
 }
@@ -815,23 +859,21 @@ function toQuizTimestamp(value) {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-window.getActiveVerifiedQuizCommitContext = function(sessionId) {
-  const requestedSessionId = String(sessionId || '');
-  if (
-    !requestedSessionId ||
-    !activeQuizSession ||
-    !isVerifiedQuizMode(activeQuizSession.mode) ||
-    String(activeQuizSession.id || '') !== requestedSessionId
-  ) {
-    return null;
-  }
+function verifiedQuizCommitContext(session) {
+  const lesson = window.LootLinguaGateLesson;
   return {
-    sessionId: requestedSessionId,
-    mode: activeQuizSession.mode,
-    source: activeQuizSession.source || currentQuizSource,
-    officialReviewGate: activeQuizSession.officialReviewGate || null,
-    officialReviewDueWordKeys: Array.isArray(activeQuizSession.officialReviewDueWordKeys) ? activeQuizSession.officialReviewDueWordKeys : [],
+    sessionId: String(session.id),
+    mode: session.mode,
+    source: session.source || 'personal',
+    gateContext: lesson?.gateContext(session) || lesson?.gateContext(session.officialReviewGate),
+    officialReviewGate: session.officialReviewGate || null,
+    officialReviewDueWordKeys: Array.isArray(session.officialReviewDueWordKeys) ? session.officialReviewDueWordKeys : [],
   };
+}
+
+window.getActiveVerifiedQuizCommitContext = function(sessionId) {
+  if (!sessionId || activeQuizSession?.id !== sessionId || !isVerifiedQuizMode(activeQuizSession.mode)) return null;
+  return verifiedQuizCommitContext(activeQuizSession);
 };
 
 function getQuizDueInfo(word, state, now) {
@@ -1384,6 +1426,8 @@ async function startDictionaryRunner() {
 
 let personalQuizPreparation = null;
 async function startActualQuiz(mode, options = {}) {
+  const intent = { ...options, source: options.source || currentQuizSource };
+  if (window.LootLinguaGateLesson?.hasGateIntent(intent) && !await canOpenGateQuiz(intent)) return false;
   const flashcardsLocked = () => !isVerifiedQuizMode(mode) &&
     (options.journeyGateId ? options.isGateFlashcardsLocked?.() : isPersonalQuizDue());
   const showPracticeLock = () => {
@@ -1482,6 +1526,15 @@ async function startActualQuiz(mode, options = {}) {
     window.__lootlinguaQuizSelectionReport = preparedQuiz.plan;
     configuredProgressQuiz = null;
   }
+  const owner = window.auth?.currentUser?.uid || '';
+  const navigation = window.__dictionaryNavigationGeneration;
+  const saved = window.__pendingQuizResumeSession || await loadStoredActiveQuizSession();
+  if (owner !== (window.auth?.currentUser?.uid || '') || navigation !== window.__dictionaryNavigationGeneration) return false;
+  if (isResumableQuizSession(saved) && saved.id !== sessionId) {
+    if (!window.confirm('لديك اختبار محفوظ. هل تريد استبداله بهذا الاختبار؟')) return false;
+    window.__pendingQuizResumeSession = null;
+    clearActiveQuizSessionStorage();
+  }
   rememberQuizGate(options);
   const selectedWords = words.map(word => ({ ...word }));
   currentQuizWords = selectedWords.map(word => ({ ...word }));
@@ -1551,6 +1604,9 @@ async function startActualQuiz(mode, options = {}) {
 // Used by the Journey surface only. The normal Quiz setup keeps its own source
 // selector; this entry point receives an already restricted Gate cohort.
 window.startGateQuiz = async function(mode, input = {}) {
+  const owner = window.auth?.currentUser?.uid;
+  const context = window.LootLinguaGateLesson?.gateContext(input);
+  if (!context || !await canOpenGateQuiz({ gateContext: context }) || owner !== window.auth?.currentUser?.uid) return false;
   const selectedMode = QUIZ_MODE_META[mode] ? mode : 'scramble';
   const sourceParts = [input.worldId, input.rankId, input.gateId]
     .map((value) => String(value || '').replace(/[^a-zA-Z0-9_-]/g, '_'))
@@ -1573,8 +1629,6 @@ window.startGateQuiz = async function(mode, input = {}) {
     showToast('لا توجد كلمات محمّلة لهذه البوابة بعد.', 'warning', 4200);
     return false;
   }
-  clearActiveQuizSessionStorage();
-  window.__pendingQuizResumeSession = null;
   // loadQuizView now returns false if the guided guard or feature lock blocks
   // the transition. In that case, abort entirely — do NOT call startActualQuiz
   // or hide docks, which would leave the interface in a broken half-state.
@@ -1625,6 +1679,9 @@ function gateGapReviewWords(wordKeys) {
 }
 
 window.startGateGapReview = async function(wordKeys, context = {}) {
+  const owner = window.auth?.currentUser?.uid;
+  const gateContext = window.LootLinguaGateLesson?.gateContext(context);
+  if (!gateContext || !await canOpenGateQuiz({ gateContext }) || owner !== window.auth?.currentUser?.uid) return false;
   if (await window.LootLinguaDictionaryPages?.requireComplete() === false) return false;
   if (!isFeatureUnlocked('quiz')) {
     window.loadQuizView();
@@ -1635,8 +1692,6 @@ window.startGateGapReview = async function(wordKeys, context = {}) {
     showToast('لا توجد كلمات متبقية متاحة للمراجعة في هذه البوابة.', 'info', 4200);
     return false;
   }
-  clearActiveQuizSessionStorage();
-  window.__pendingQuizResumeSession = null;
   const viewOpened = window.loadQuizView({
     skipResume: true,
     guided: true,
@@ -1645,12 +1700,14 @@ window.startGateGapReview = async function(wordKeys, context = {}) {
   const sourceParts = [context.worldId, context.rankId, context.gateId]
     .map((value) => String(value || '').replace(/[^a-zA-Z0-9_-]/g, '_'))
     .filter(Boolean);
-  startActualQuiz('scramble', {
+  return startActualQuiz('scramble', {
     words: reviewWords,
     source: `gate-gap:${sourceParts.join('~')}`.slice(0, 500),
+    journeyWorldId: gateContext.worldId,
+    journeyRankId: gateContext.rankId,
+    journeyGateId: gateContext.gateId,
     skipAvailabilityCheck: true,
   });
-  return true;
 };
 
 window.startNotificationWordReview = function(wordKeys, context = {}) {
@@ -1666,8 +1723,6 @@ window.startNotificationWordReview = function(wordKeys, context = {}) {
     showToast('لا توجد كلمات مؤهلة لهذا التذكير الآن.', 'info', 3600);
     return false;
   }
-  clearActiveQuizSessionStorage();
-  window.__pendingQuizResumeSession = null;
   const viewOpened = window.loadQuizView({ skipResume: true, guided: true });
   if (viewOpened === false) return false;
   startActualQuiz('scramble', {

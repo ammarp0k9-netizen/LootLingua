@@ -249,8 +249,6 @@ let customWorlds     = readCustomWorldsFromStorage();
 let activeCustomWorldId = null;
 let pendingCustomWorldModalMode = 'create';
 let pendingCustomWorldEditId = null;
-let pendingWorldManageAction = 'move';
-let pendingWorldManageCreateAction = null;
 let pendingDeleteWorldId = null;
 let renderLimit      = 20;  // عدد الكلمات التي تظهر في البداية
 const WORD_RENDER_FAST_MODE = true;
@@ -556,18 +554,35 @@ function updateBulkDeleteBar() {
   if (bar) {
     bar.hidden = !isBulkDeleteMode;
     bar.dataset.count = String(count);
+    bar.dataset.reorder = String(isReorderMode);
   }
-  if (reorderBtn) reorderBtn.textContent = isReorderMode ? 'حفظ الترتيب' : 'ترتيب يدوي';
+  const heading = document.getElementById('dictionarySelectionTitle');
+  if (heading) heading.textContent = isReorderMode ? 'ترتيب الكلمات' : 'إدارة الكلمات المحددة';
+  const countLabel = document.getElementById('dictionarySelectionCount');
+  const countText = `${count} محددة`;
+  if (countLabel && countLabel.textContent !== countText) countLabel.textContent = countText;
+  const busy = Boolean(window.isWorldManageBusy?.() || window.isDictionarySelectionLoading?.());
+  bar?.querySelectorAll('[data-selection-required]').forEach(button => { button.disabled = !count || busy; });
+  bar?.querySelectorAll('[data-manage-selected]').forEach(button => { button.hidden = isReorderMode || !count; });
+  if (reorderBtn) {
+    reorderBtn.disabled = busy;
+    reorderBtn.hidden = !isReorderMode && !count;
+    reorderBtn.querySelector('span').textContent = isReorderMode ? 'حفظ الترتيب' : 'ترتيب يدوي';
+  }
+  document.getElementById('dictionaryExitSelectionBtn').hidden = isReorderMode;
+  document.getElementById('dictionaryCancelReorderBtn').hidden = !isReorderMode;
   document.querySelectorAll('.selection-reorder-step').forEach(btn => {
     btn.hidden = !isBulkDeleteMode || !isReorderMode;
   });
   document.body.classList.toggle('selection-mode-active', isBulkDeleteMode);
   const searchBar = document.querySelector('.search-bar-row');
-  if (searchBar) searchBar.style.display = isBulkDeleteMode ? 'none' : (isEditableDictionaryView() ? '' : 'none');
+  if (searchBar) searchBar.style.display = isEditableDictionaryView() ? '' : 'none';
   const personalControls = document.getElementById('personalControls');
   if (personalControls && isEditableDictionaryView()) {
     personalControls.classList.toggle('selection-hidden', isBulkDeleteMode);
   }
+  window.updateDictionarySelectAllUi?.();
+  window.updateWorldManageSelection?.();
 }
 
 function syncBulkSelectionInDom(id) {
@@ -579,8 +594,9 @@ function syncBulkSelectionInDom(id) {
     if (!cardId) return;
     const selected = bulkSelectedWordIds.has(String(cardId));
     card.classList.toggle('bulk-selected', selected);
+    card.classList.toggle('selected-for-move', isReorderMode && selected);
     const state = card.querySelector('.selection-state');
-    if (state) state.textContent = selected ? 'محدد' : 'تحديد';
+    if (state) state.setAttribute('aria-label', selected ? 'محددة' : 'غير محددة');
   });
   updateBulkDeleteBar();
 }
@@ -618,8 +634,15 @@ window.enterSelectionMode = function(id) {
   render();
 };
 
+window.isDictionarySelectionActive = () => isBulkDeleteMode && isEditableDictionaryView();
+
 window.exitBulkDeleteMode = function(options = {}) {
-  if (isReorderMode) isReorderMode = false;
+  window.closeWorldManageFlow?.({ force: true });
+  window.cancelDictionarySelectAll?.();
+  if (isReorderMode) {
+    discardDictionaryReorder();
+    isReorderMode = false;
+  }
   isBulkDeleteMode = false;
   bulkSelectedWordIds.clear();
   selectedIndices = [];
@@ -631,14 +654,10 @@ window.exitBulkDeleteMode = function(options = {}) {
 window.exitSelectionMode = window.exitBulkDeleteMode;
 
 function toggleBulkWordSelection(id) {
-  if (!id) return;
+  if (!id || window.isWorldManageBusy?.()) return;
   const key = String(id);
   if (bulkSelectedWordIds.has(key)) bulkSelectedWordIds.delete(key);
   else bulkSelectedWordIds.add(key);
-  if (!bulkSelectedWordIds.size) {
-    window.exitBulkDeleteMode();
-    return;
-  }
   syncBulkSelectionInDom(key);
   syncSelectedIndicesFromBulkSelection();
 }
@@ -1255,12 +1274,25 @@ const APP_PROJECT_BASE_PATH = (() => {
 })();
 let appRouteSyncing = false;
 let appRoutingReady = false;
+let pendingPrivateWorldRoute = null;
+const appStartupPath = location.pathname.replace(/\/+$/, '');
+const startupHasDestination = appStartupPath !== APP_PROJECT_BASE_PATH &&
+  appStartupPath !== APP_PROJECT_BASE_PATH + '/index.html';
+
+window.shouldPreserveEntryRoute = () => startupHasDestination ||
+  window.performance?.getEntriesByType?.('navigation')[0]?.type === 'reload' ||
+  Boolean(history.state?.lootlingua && history.state.source !== 'initial');
 
 function getAppBasePath() {
   return APP_PROJECT_BASE_PATH;
 }
 
-function getAppRoutePath(kind, key) {
+function getAppRoutePath(kind, key, options = {}) {
+  if (kind === 'view' && key === 'customWorld') {
+    const worldId = options.params?.worldId;
+    return getAppBasePath() + '/private-worlds' + (worldId ? '/' + encodeURIComponent(worldId) : '');
+  }
+  if (kind === 'view' && key === 'worlds' && options.tab === 'custom') return getAppBasePath() + '/private-worlds';
   if (kind === 'published') {
     const params = key && typeof key === 'object' ? key : {};
     const parts = ['worlds'];
@@ -1279,7 +1311,7 @@ function getAppRoutePath(kind, key) {
 
 function parseAppRoute() {
   const basePath = getAppBasePath();
-  let pathname = decodeURIComponent(location.pathname || '');
+  let pathname = location.pathname || '';
   if (basePath && (pathname === basePath || pathname === basePath + '/')) {
     pathname = '';
   } else if (basePath && pathname.startsWith(basePath + '/')) {
@@ -1287,7 +1319,13 @@ function parseAppRoute() {
   }
   const slug = pathname.replace(/^\/+|\/+$/g, '');
   if (!slug) return { kind: 'view', key: 'personal' };
-  const parts = slug.split('/').filter(Boolean);
+  let parts;
+  try { parts = slug.split('/').filter(Boolean).map(decodeURIComponent); }
+  catch (_) { return { kind: 'view', key: 'personal' }; }
+  if (parts[0] === 'private-worlds') {
+    if (parts.length === 2 && parts[1]) return { kind: 'view', key: 'customWorld', params: { worldId: parts[1] } };
+    return { kind: 'view', key: 'worlds', tab: 'custom' };
+  }
   if (parts[0] === APP_VIEW_ROUTES.worlds && parts.length > 1) {
     if (parts.length === 2) {
       const assessmentId = history.state?.params?.worldId === parts[1] ? history.state.params.assessmentId : '';
@@ -1332,7 +1370,7 @@ function setAppRoute(kind, key, options = {}) {
     lootlingua: true,
     kind,
     key,
-    ...(kind === 'published' ? { params: routeKey } : {}),
+    ...(kind === 'published' ? { params: routeKey } : options.params ? { params: options.params } : {}),
     ...(options.tab ? { tab: options.tab } : {}),
     source: options.source || (options.replace ? 'replace' : 'push')
   };
@@ -1345,10 +1383,10 @@ function setAppRoute(kind, key, options = {}) {
     });
   }
   if (!appRoutingReady || appRouteSyncing) return;
-  const path = getAppRoutePath(kind, routeKey);
+  const path = getAppRoutePath(kind, routeKey, options);
   try {
     if (location.pathname === path) {
-      history.replaceState({ ...state, source: history.state?.source || state.source }, '', path);
+      history.replaceState({ ...state, source: history.state?.source || state.source }, '', location.href);
       return;
     }
     history[options.replace ? 'replaceState' : 'pushState'](state, '', path);
@@ -1358,6 +1396,7 @@ function setAppRoute(kind, key, options = {}) {
 }
 
 function setAppViewRoute(viewKey, options = {}) {
+  if (viewKey === 'customWorld' && !options.params) options = { ...options, params: { worldId: activeCustomWorldId } };
   setAppRoute('view', viewKey, options);
 }
 
@@ -1441,7 +1480,7 @@ function loadFeatureScript(src, options = {}) {
 function loadLootLinguaAdminAccess() {
   if (window.LootLinguaAdminCloud) return Promise.resolve();
   if (adminAccessLoadPromise) return adminAccessLoadPromise;
-  adminAccessLoadPromise = loadFeatureScript('js/admin-cloud.js?v=admin-content-3', { module: true }).catch((error) => {
+  adminAccessLoadPromise = loadFeatureScript('js/admin-cloud.js?v=admin-rank-rollout-2', { module: true }).catch((error) => {
     adminAccessLoadPromise = null;
     throw error;
   });
@@ -1454,7 +1493,7 @@ window.loadLootLinguaAdminFeature = function() {
   adminFeatureLoadPromise = (async () => {
     await loadLootLinguaAdminAccess();
     await loadFeatureScript('js/admin-word-import.js?v=20260729-1');
-    await loadFeatureScript('js/admin.js?v=admin-content-3');
+    await loadFeatureScript('js/admin.js?v=admin-rank-rollout-2');
     await loadFeatureScript('js/test-clock.js?v=20260729-2', { module: true });
   })().catch((error) => {
     adminFeatureLoadPromise = null;
@@ -1524,10 +1563,23 @@ function applyAppRoute(route = parseAppRoute()) {
     return false;
   }
   appRouteSyncing = true;
+  pendingPrivateWorldRoute = null;
   closeRouteOverlays();
   if (route.kind === 'view') {
-    openRouteView(route.key);
-    if (route.key === 'worlds' && route.tab === 'custom') window.showCustomWorldsTab?.();
+    if (route.key === 'customWorld' || route.tab === 'custom') {
+      const worldId = route.params?.worldId;
+      if (worldId && customWorlds.some(world => String(world.id) === worldId)) {
+        window.loadCustomWorld(worldId);
+      } else {
+        prepareWorldsShell();
+        window.showCustomWorldsTab?.();
+        if (worldId && customWorlds.some(world => String(world.id) === worldId)) {
+          window.loadCustomWorld(worldId);
+        } else if (worldId && window.auth?.currentUser?.uid) {
+          pendingPrivateWorldRoute = { worldId, uid: window.auth.currentUser.uid, pathname: location.pathname };
+        }
+      }
+    } else openRouteView(route.key);
   } else if (route.kind === 'published') {
     if (typeof window.loadPublishedContentRoute === 'function') {
       window.loadPublishedContentRoute(route);
@@ -1542,11 +1594,18 @@ function applyAppRoute(route = parseAppRoute()) {
   return true;
 }
 
+window.addEventListener('lootlingua:custom-worlds-updated', event => {
+  const pending = pendingPrivateWorldRoute;
+  if (!pending || pending.uid !== event.detail.uid || pending.pathname !== location.pathname) return;
+  if (customWorlds.some(world => String(world.id) === pending.worldId)) applyAppRoute();
+  else if (event.detail.confirmedServer) pendingPrivateWorldRoute = null;
+});
+
 function handleInitialRouting() {
   if (appRoutingReady) return;
   const route = parseAppRoute();
-  if (route.kind === 'view' && route.key === 'quiz' && !window.__lootlinguaInitialDataReady) {
-    // Quiz availability and a saved attempt both depend on the current owner.
+  if (!window.__lootlinguaInitialDataReady && (route.key === 'quiz' || route.key === 'customWorld' || window.auth)) {
+    // Auth can replace guest data and reset currentView before the owner is ready.
     window.addEventListener('lootlingua:initial-data-ready', handleInitialRouting, { once: true });
     return;
   }
@@ -1554,13 +1613,14 @@ function handleInitialRouting() {
   try {
     const path = getAppRoutePath(
       route.kind,
-      route.kind === 'published' ? route.params : route.key
+      route.kind === 'published' ? route.params : route.key,
+      route
     );
     const state = { lootlingua: true, ...route, source: 'initial' };
     if (location.pathname === path) {
       history.replaceState(state, '', location.href);
     } else {
-      history.replaceState(state, '', path);
+      history.replaceState(state, '', path + (location.search || '') + (location.hash || ''));
     }
   } catch (err) {
     console.warn('route:', err.message);
@@ -1599,7 +1659,7 @@ function getModalFocusableElements(modal) {
   )].filter((element) => !element.hidden && getComputedStyle(element).display !== 'none');
 }
 
-function showModal(id) {
+function showModal(id, { onEscape = () => hideModal(id) } = {}) {
   const modal = document.getElementById(id);
   if (!modal) return;
   if (activeModalFocusContext?.modal && activeModalFocusContext.modal !== modal) {
@@ -1632,7 +1692,7 @@ function showModal(id) {
   modal.setAttribute('aria-modal', 'true');
   // Register nested confirmations so the profile dialog releases their
   // inert state and focus can enter the confirmation buttons.
-  window.LootLinguaModalFocus?.open(modal, { dialog: modal.querySelector('.modal-content') || modal, onEscape: () => hideModal(id) });
+  window.LootLinguaModalFocus?.open(modal, { dialog: modal.querySelector('.modal-content') || modal, onEscape });
   if (!modal.hasAttribute('tabindex')) modal.tabIndex = -1;
   requestAnimationFrame(() => {
     const focusable = getModalFocusableElements(modal);
@@ -1675,12 +1735,19 @@ function displayNextToast() {
   const t = document.getElementById('toastMessage');
   const queue = window.__toastQueue || (window.__toastQueue = []);
   if (!t || window.__toastActive || queue.length === 0) return;
+  while (queue.length && queue[0].notificationId && window.LootLinguaNotificationStore &&
+      window.LootLinguaNotificationRuntime?.canDisplayGateAction(window.LootLinguaNotificationStore.find(queue[0].notificationId) || {}) === false) {
+    queue.shift();
+  }
+  if (!queue.length) return;
   const entry = queue.shift();
   window.__toastActive = entry;
   const content = document.createElement('span');
   content.className = 'toast-text';
   content.textContent = entry.preview;
   t.classList.toggle('toast-wrap', entry.wrap === true);
+  t.classList.toggle('toast-critical', entry.critical === true);
+  t.classList.toggle('toast-notification', entry.fromNotificationCenter === true);
   t.replaceChildren(content);
   if (entry.notificationId) {
     const details = document.createElement('button');
@@ -1752,8 +1819,13 @@ function showToast(msg, type = 'info', duration = 2500, options = {}) {
     duration: Math.min(12000, Math.max(1200, displayDuration || 2500)),
     notificationId,
     toastDedupeKey,
+    critical: settings.critical === true,
+    fromNotificationCenter: Boolean(settings.notificationId),
+    presentationOwner: window.LootLinguaGateLessonView?.isOpen?.()
+      ? (window.auth?.currentUser?.uid || 'guest') : '',
   };
-  if (window.__entryExperienceActive && type !== 'danger' && settings.critical !== true) {
+  if ((window.__entryExperienceActive || (window.LootLinguaGateLessonView?.isOpen?.() && (type !== 'warning' || queuedEntry.fromNotificationCenter))) &&
+      type !== 'danger' && settings.critical !== true) {
     const deferred = window.__entryDeferredToastQueue || (window.__entryDeferredToastQueue = []);
     deferred.push(queuedEntry);
     if (deferred.length > 12) deferred.splice(0, deferred.length - 12);
@@ -1774,7 +1846,10 @@ window.flushDeferredEntryToasts = function() {
   // low-priority preview after Entry so completion never releases a toast storm.
   const pending = deferred.splice(0, deferred.length);
   const first = pending.find(
-    (candidate) => !findInFlightToast(candidate?.toastDedupeKey, { includeDeferred: false })
+    (candidate) => (!candidate.notificationId ||
+      window.LootLinguaNotificationRuntime?.canDisplayGateAction(window.LootLinguaNotificationStore?.find(candidate.notificationId) || {}) !== false) &&
+      (!candidate.presentationOwner || candidate.presentationOwner === (window.auth?.currentUser?.uid || 'guest')) &&
+      !findInFlightToast(candidate?.toastDedupeKey, { includeDeferred: false })
   );
   if (first) queue.push(first);
   if (queue.length > 20) queue.splice(0, queue.length - 20);
@@ -1847,7 +1922,7 @@ function requestProfilePreferencesSave(patch) {
 }
 
 // بيانات الملف الشخصي للسحابة (وحدات ES تتصل بهذا بدل `let` من السكربت العادي)
-window.getLootlinguaProfilePayload = function() {
+window.getLootlinguaProfilePayload = function(ownerUid = window.auth?.currentUser?.uid || 'guest') {
   const dailyQuestDate = todayStr();
   return {
     userXP,
@@ -1856,11 +1931,12 @@ window.getLootlinguaProfilePayload = function() {
     maxStreak:        loadInt('lootlinguaMaxStreak', dailyStreak),
     lastActivityDate: lastActivity,
     activityMap:      loadJSON('activityMap', {}),
-    quizExposureHistory: typeof readQuizExposureHistory === 'function' ? readQuizExposureHistory() : [],
+    quizExposureHistory: typeof readQuizExposureHistory === 'function' ? readQuizExposureHistory(ownerUid) : [],
     theme:            document.documentElement.getAttribute('data-theme') || localStorage.getItem('theme') || 'lootlingua',
     oasisMode:        document.documentElement.getAttribute('data-oasis-mode') || 'light',
     themeIntroSeen:   getThemeIntroSeenList(),
     displayName:      localStorage.getItem('lootlinguaDisplayName') || '',
+    ...(window.LootLinguaIdentity?.payload(ownerUid) || {}),
     addedGameWords:   loadJSON('addedGameWords', []),
     dailyLootState:   typeof getLootState === 'function' ? getLootState() : loadJSON('lootlinguaDailyLootState', {}),
     titlesState:      typeof getTitleState === 'function' ? getTitleState() : loadJSON('lootlinguaTitlesState', {}),
@@ -1869,6 +1945,7 @@ window.getLootlinguaProfilePayload = function() {
     dailyQuestState:  loadJSON(getDailyQuestStorageKey(dailyQuestDate), { claimed: {}, flags: {} }),
     streakFreezes:    loadInt('lootlinguaStreakFreezes', 0),
     freezeSaves:      loadInt('lootlinguaFreezeSaves', 0),
+    streakState:      loadJSON('lootlinguaDailyStreakState', null),
     gameDictAdds:     loadInt('lootlinguaGameDictAdds', 0),
     perfectQuizzes:   loadInt('lootlinguaPerfectQuizzes', 0),
     extraChests:      loadJSON('lootlinguaExtraChests', []),
@@ -1902,6 +1979,7 @@ window.resetLootlinguaProfileState = function(options = {}) {
     'lootlinguaActiveTitleId',
     'lootlinguaStreakFreezes',
     'lootlinguaFreezeSaves',
+    'lootlinguaDailyStreakState',
     'lootlinguaGameDictAdds',
     'lootlinguaPerfectQuizzes',
     'lootlinguaExtraChests',
@@ -1947,7 +2025,8 @@ window.applyCanonicalLootlinguaProfile = function(d) {
       userXP = nextXP;
       put('userXP', userXP);
     }
-    if (d.dailyStreak !== undefined || d.lastActivityDate !== undefined) {
+    const hasStreakTuple = d.dailyStreak !== undefined || d.lastActivityDate !== undefined;
+    if (hasStreakTuple) {
       const nextStreak = Math.max(0, Number(d.dailyStreak) || 0);
       const nextActivity = String(d.lastActivityDate || '');
       if (dailyStreak !== nextStreak || lastActivity !== nextActivity) changed = true;
@@ -1955,6 +2034,12 @@ window.applyCanonicalLootlinguaProfile = function(d) {
       lastActivity = nextActivity;
       put('dailyStreak', dailyStreak);
       put('lastActivityDate', lastActivity);
+    }
+    if (d.streakState?.settledThrough) {
+      put('lootlinguaDailyStreakState', JSON.stringify(d.streakState));
+    } else if ((hasStreakTuple || Object.hasOwn(d, 'streakState')) && localStorage.getItem('lootlinguaDailyStreakState') !== null) {
+      localStorage.removeItem('lootlinguaDailyStreakState');
+      changed = true;
     }
     const integers = {
       streakFreezes: 'lootlinguaStreakFreezes', runnerCoins: 'lootlingua.runner.coins.v1',
@@ -2079,6 +2164,7 @@ window.mergeLootlinguaProfileFromCloud = function(d, options = {}) {
     if (typeof saveTitleState === 'function') saveTitleState(mergedTitles);
     else saveJSON('lootlinguaTitlesState', mergedTitles);
   }
+  if (d.streakState?.settledThrough) saveJSON('lootlinguaDailyStreakState', d.streakState);
   if (d.streakFreezes !== undefined) saveInt('lootlinguaStreakFreezes', Math.max(loadInt('lootlinguaStreakFreezes', 0), Number(d.streakFreezes) || 0));
   if (d.freezeSaves !== undefined) saveInt('lootlinguaFreezeSaves', Math.max(loadInt('lootlinguaFreezeSaves', 0), Number(d.freezeSaves) || 0));
   if (d.gameDictAdds !== undefined) saveInt('lootlinguaGameDictAdds', Math.max(loadInt('lootlinguaGameDictAdds', 0), Number(d.gameDictAdds) || 0));
@@ -2178,13 +2264,16 @@ window.preserveLegacyGuestProfile = function() {
 
 function getGuestProgressSnapshot() {
   const retained = loadJSON(LEGACY_GUEST_PROFILE_KEY, null);
-  if (retained) return retained;
+  const isolated = window.LootLinguaProfileSession;
+  const guestProjection = isolated?.canReadGuestProjection();
+  if (retained && guestProjection !== true) return retained;
   // Legacy profile keys (XP, streak, titles...) are unscoped. They are safe to
   // treat as guest-owned only when a signed-out write marked that namespace as
   // dirty. Account hydration also uses these keys and is not guest evidence.
   const bots = window.LootLinguaBots?.guestProgress?.();
-  const owned = typeof hasDirtyGuestData === 'function' && hasDirtyGuestData();
-  const profile = owned && window.getLootlinguaProfilePayload ? { ...window.getLootlinguaProfilePayload() } : {};
+  const owned = isolated ? guestProjection : typeof hasDirtyGuestData === 'function' && hasDirtyGuestData();
+  const profile = { ...(retained || {}), ...(owned && window.getLootlinguaProfilePayload ? window.getLootlinguaProfilePayload('guest') : {}) };
+  Object.assign(profile, window.LootLinguaIdentity?.payload('guest') || {});
   const runner = window.LootLinguaGateRunner?.guestShopProfile?.();
   if (runner) Object.assign(profile, runner);
   const lastPersonalQuiz = window.getLastPersonalTrustedQuizAt?.('guest');
@@ -2675,6 +2764,7 @@ function beginViewSwitch() {
   window.cancelPendingStatsPanel?.();
   window.releaseDictionaryDraggedCard?.();
   window.cancelDictionaryFullDataRequest?.();
+  if (isBulkDeleteMode) window.exitBulkDeleteMode({ renderView: false });
   window.watchPersonalDictionaryRows?.([]);
   window.__dictionaryNavigationGeneration = (window.__dictionaryNavigationGeneration || 0) + 1;
   window.dispatchEvent(new CustomEvent('lootlingua:dictionary-navigation'));
