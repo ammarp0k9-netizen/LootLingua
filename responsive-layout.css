@@ -1,0 +1,631 @@
+.dictionary-workspace, .dictionary-workspace-scroll, .dictionary-workspace-content, .dictionary-list-panel { display: contents; }
+.workspace-edges { display: none; }
+.dictionary-detail, .dictionary-detail[hidden], #dictionaryCancelEdit[hidden] { display: none; }
+#dictionaryCancelEdit { margin-block: 6px; min-height: 36px; }
+.dictionary-quick-stats[hidden], .dictionary-manage-desktop, #dictionaryWorldManage[hidden],
+.dictionary-selection-actions [hidden], .world-manage-choice[hidden] { display: none !important; }
+.dictionary-quick-stats { display: none; }
+.dictionary-workspace:has(#personalControls:not([style*="none"]):not(.selection-hidden))
+  .dictionary-quick-stats:not([hidden]) { display: block; }
+.dictionary-quick-stats dt { color: var(--text-gray); font-size: .8rem; }
+.dictionary-quick-stats dt i { color: var(--accent); margin-inline-end: 4px; }
+.dictionary-quick-stats dd { margin: 0; color: var(--text-white); font-weight: 800; }
+@media (max-width: 939px) {
+  .dictionary-quick-stats.card-box { padding: 8px 12px; margin-block: 0 12px; }
+  .dictionary-quick-stats h2 { display: none; }
+  .dictionary-quick-stats dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0; }
+  .dictionary-quick-stats dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: 4px; padding-inline: 4px; }
+  .dictionary-quick-stats dl > div + div { border-inline-start: 1px solid var(--border); padding-inline-start: 10px; }
+  .dictionary-quick-stats dd { font-size: .86rem; white-space: nowrap; }
+}
+.selection-mode-active #selectionModeBtn { display: none; }
+.dictionary-selection-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.dictionary-selection-heading h2 { display: none; }
+.dictionary-selection-heading [role="status"] { color: var(--text-gray); font-size: .85rem; font-weight: 750; }
+#dictionarySelectionOutside { margin: 6px 0 0; color: var(--text-gray); font-size: .78rem; }
+#selectionActionBar { display: block; }
+#selectionActionBar::before { content: none; }
+.dictionary-selection-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block-start: 8px; }
+.dictionary-selection-actions button:disabled { opacity: .55; cursor: default; }
+.dictionary-selection-actions button {
+  min-block-size: 38px;
+  white-space: normal;
+}
+.dictionary-selection-actions button i { margin-inline-end: 4px; }
+.dictionary-selection-actions :is(.dictionary-move-selected, .dictionary-copy-selected) {
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface-bg));
+}
+.dictionary-selection-actions .dictionary-delete-selected {
+  color: var(--text-white);
+  border-color: color-mix(in srgb, #e46a69 46%, var(--border));
+  background: color-mix(in srgb, #e46a69 12%, var(--surface-bg));
+}
+.dictionary-delete-selected i { color: var(--wrong, #e46a69); }
+.dictionary-selection-actions button:hover:not(:disabled) { border-color: var(--accent); }
+#selectionActionBar[data-reorder="true"] #selectionReorderBtn {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+#dictionaryExitSelectionBtn { color: var(--text-gray); }
+#list.dictionary-windowed .word-card:has(.dictionary-row-selection) {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+#list .word-card.bulk-selected::after { content: none; }
+#list .word-card.bulk-selected { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
+.dictionary-row-selection { display: inline-flex; align-items: center; gap: 8px; color: var(--text-gray); }
+.dictionary-row-selection .selection-state {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  inline-size: 26px;
+  block-size: 26px;
+  min-width: 0;
+  padding: 0;
+}
+.dictionary-row-selection .selection-state i { visibility: hidden; }
+.bulk-selected .dictionary-row-selection .selection-state i { visibility: visible; }
+.selection-mode-active #list .word-card-details { display: none; }
+.world-manage-target.is-selected { border-color: var(--accent); }
+.world-manage-heading {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  text-align: start;
+  margin-block-end: 12px;
+}
+.world-manage-heading > i { color: var(--accent); }
+.world-manage-content .world-manage-heading h2 { margin: 0; padding: 0; font-size: 1.06rem; }
+.world-manage-back {
+  display: grid;
+  place-items: center;
+  inline-size: 38px;
+  block-size: 38px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--text-white);
+  background: var(--surface-bg);
+  cursor: pointer;
+}
+.world-manage-back:hover { background: var(--accent-soft); }
+[dir="ltr"] .world-manage-back .fa-chevron-right { transform: scaleX(-1); }
+.world-manage-content .world-manage-targets { gap: 9px; padding: 2px; }
+.world-manage-content .world-manage-target {
+  grid-template-columns: 38px minmax(0, 1fr);
+  gap: 3px 10px;
+  min-block-size: 66px;
+  padding: 10px 12px;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.world-manage-target > span { text-align: center; }
+.world-manage-content .world-manage-target:hover,
+.world-manage-content .world-manage-target.is-selected { background: var(--accent-soft); }
+.world-manage-content .world-manage-add { color: var(--text-white); place-items: center start; }
+.world-manage-content .world-manage-add > span { font-size: 1.6rem; justify-self: center; }
+.world-manage-content #worldManageChoiceTarget {
+  text-align: start;
+  overflow-wrap: anywhere;
+  color: var(--text-white);
+  padding: 9px 12px;
+  border-inline-start: 2px solid var(--accent);
+  background: var(--surface-bg);
+  border-radius: 8px;
+}
+
+.dictionary-resume-search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+}
+.dictionary-resume-search .dictionary-search-recovery {
+  width: 100%;
+  margin: 0;
+  min-height: 36px;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.dictionary-search-dismiss {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-bg);
+  color: var(--text-white);
+  font-family: inherit;
+  line-height: 1;
+  font-size: 1.25rem;
+  cursor: pointer;
+}
+.dictionary-search-dismiss:hover { background: var(--accent-soft); }
+
+.header-top { align-items: center; }
+body:not(.treasure-mode, .quiz-active) .main-content {
+  --shell-padding: 32px;
+  padding-block-start: max(var(--shell-content-top, 0px), calc(var(--legend-top-h) + var(--shell-padding) + var(--sync-status-offset, 0px))) !important;
+}
+@media (max-width: 760px) {
+  body:not(.treasure-mode, .quiz-active) .main-content { --shell-padding: 26px; }
+}
+body.treasure-mode:not(.quiz-active) .main-content {
+  padding-block-start: max(70px, var(--shell-content-top, 0px)) !important;
+}
+.sync-status-bar { max-width: none; }
+.main-content:has(#personalControls:not([style*="none"])) {
+  position: relative;
+  --dictionary-glass: color-mix(in srgb, var(--legend-glass-bg) 78%, transparent);
+  --dictionary-glass-blur: blur(20px) saturate(168%);
+  --dictionary-tools-gap: 8px;
+}
+.main-content:has(#personalControls:not([style*="none"])) > .page-header { display: contents; }
+.main-content:has(#personalControls:not([style*="none"])) > .page-header > .header-top {
+  width: fit-content;
+  max-inline-size: min(100%, 30ch);
+  margin-block: 0 var(--dictionary-tools-gap);
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+.main-content:has(#personalControls:not([style*="none"])) #pageTitle {
+  padding: 3px 0;
+  color: var(--accent);
+  -webkit-text-fill-color: currentColor;
+  overflow-wrap: anywhere;
+}
+.main-content:has(#personalControls:not([style*="none"])) #pageTitle:has(.custom-world-title-emoji) {
+  color: var(--text-white);
+}
+.main-content:has(#personalControls:not([style*="none"])) #viewNavBar {
+  position: relative;
+}
+.main-content:has(#personalControls:not([style*="none"])) #viewBackBar {
+  inline-size: 34px;
+  block-size: 34px;
+  min-block-size: 34px;
+  border-radius: 10px;
+}
+.main-content:has(#personalControls:not([style*="none"])) .search-bar-row {
+  margin-block-end: var(--dictionary-tools-gap);
+}
+.main-content:has(#personalControls:not([style*="none"])) :is(
+  #voiceSearchBtn, #searchFilterBtn, #dictionarySortBtn, #selectionModeBtn,
+  .custom-world-title-action, #viewBackBar, #searchFilterMenu, #dictionarySortMenu, #dictionarySortCategoryMenu
+) {
+  background: var(--dictionary-glass);
+  border-color: var(--legend-glass-border);
+  backdrop-filter: var(--dictionary-glass-blur) !important;
+  -webkit-backdrop-filter: var(--dictionary-glass-blur) !important;
+  box-shadow: var(--legend-glass-shadow);
+}
+.main-content:has(#personalControls:not([style*="none"])) .dictionary-filter-search {
+  background: transparent;
+  box-shadow: var(--legend-glass-shadow);
+  border-color: var(--legend-glass-border);
+}
+.main-content:has(#personalControls:not([style*="none"])) .dictionary-filter-search::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--dictionary-glass);
+  backdrop-filter: var(--dictionary-glass-blur) !important;
+  -webkit-backdrop-filter: var(--dictionary-glass-blur) !important;
+  pointer-events: none;
+}
+.main-content:has(#personalControls:not([style*="none"])) :is(#voiceSearchBtn, #searchFilterBtn, #viewBackBar, .custom-world-title-action) {
+  color: var(--text-white);
+}
+.main-content:has(#personalControls:not([style*="none"])) :is(#viewBackBar, #voiceSearchBtn, #searchFilterBtn):hover {
+  color: var(--accent);
+}
+.main-content:has(#personalControls:not([style*="none"])) #voiceSearchBtn.is-listening {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.search-bar-row:has(.app-dropdown-menu.open) { z-index: 35; }
+.main-content:has(#personalControls:not([style*="none"])) :is(#searchFilterMenu, #dictionarySortMenu) {
+  box-sizing: border-box;
+  inset-inline: auto 0;
+  inset-block-start: calc(100% + 7px);
+  inset-block-end: auto;
+  inline-size: min(12.5rem, calc(100vw - 32px));
+  min-inline-size: 0;
+  max-block-size: var(--dictionary-menu-room, 56dvh);
+  translate: var(--dictionary-menu-shift, 0px) 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  border-radius: 12px;
+}
+.main-content:has(#personalControls:not([style*="none"])) :is(#searchFilterMenu, #dictionarySortMenu)[data-open-up] {
+  inset-block-start: auto;
+  inset-block-end: calc(100% + 7px);
+}
+.main-content:has(#personalControls:not([style*="none"])) :is(#searchFilterMenu, #dictionarySortMenu) button {
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-block-size: 34px;
+}
+.main-content:has(#personalControls:not([style*="none"])) #dictionarySortCategoryMenu {
+  min-inline-size: 0;
+  border: 1px solid var(--legend-glass-border);
+  border-radius: 9px;
+  padding: 3px;
+}
+.dictionary-tooltip {
+  position: fixed;
+  z-index: 10210;
+  max-inline-size: min(18rem, calc(100vw - 16px));
+  padding: 5px 10px;
+  border: 1px solid var(--legend-glass-border);
+  border-radius: 9px;
+  background: var(--card-bg);
+  box-shadow: 0 4px 14px #0004;
+  color: var(--text-white);
+  font-size: .75rem;
+  text-align: center;
+  pointer-events: none;
+}
+@media (any-hover: hover) {
+  :is(#list, #dictionaryWordDetail) :is(.icon-circle, .star-btn)[data-tip]::after,
+  .main-content:has(#personalControls:not([style*="none"])) #viewBackBar::after { content: none; }
+}
+body:is(.perf-balanced, .perf-stable) .main-content:has(#personalControls:not([style*="none"])) {
+  --dictionary-glass: color-mix(in srgb, var(--card-bg) 67%, transparent);
+  --dictionary-glass-blur: blur(9px) saturate(140%);
+}
+body:is(.perf-turbo, .low-end-device) .main-content:has(#personalControls:not([style*="none"])) {
+  --dictionary-glass: color-mix(in srgb, var(--card-bg) 76%, transparent);
+  --dictionary-glass-blur: blur(5px) saturate(125%);
+}
+@media (max-width: 939px) {
+  .main-content:has(#personalControls:not([style*="none"])) > .page-header > .header-top { max-inline-size: 100%; }
+}
+.published-back-btn { min-height: 40px; border-radius: 9px; }
+.quiz-panel-header, #quizView .quiz-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px 12px;
+}
+.quiz-panel-header { margin-block-end: 12px; text-align: start; }
+.quiz-panel-header h3 { margin: 0; flex: 1; min-width: 12ch; }
+#quizView .quiz-available-count { text-align: start; margin-block-end: 16px; }
+#quizReturnToGate { display: flex; width: fit-content; }
+#quizReturnToGate[hidden] { display: none; }
+.quiz-settings-panel { padding-block-start: 22px; }
+#quizView :is(.quiz-exit-btn, .quiz-settings-back, .quiz-play-exit),
+.view-back-btn {
+  position: static;
+  flex: 0 0 40px;
+  inline-size: 40px;
+  block-size: 40px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-bg);
+  color: var(--text-white);
+  box-shadow: none;
+}
+#quizView :is(.quiz-exit-btn, .quiz-settings-back, .quiz-play-exit):hover,
+.view-back-btn:hover {
+  background: var(--accent-soft);
+  color: var(--text-white);
+  border-color: var(--accent);
+  transform: none;
+}
+[dir="ltr"] :is(.quiz-exit-btn, .quiz-settings-back, .quiz-play-exit, .view-back-btn, #quizReturnToGate) > i { transform: scaleX(-1); }
+#quizView :is(.quiz-play-view, #quizViewCard) { padding-block-start: 0; }
+#quizView .quiz-card-meta { max-width: none; }
+#quizTimeAttackView .quiz-card-meta {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+}
+#timeAttackHp { justify-self: center; }
+#quizView :is(.quiz-card-meta, .quiz-challenge-card, .quiz-mode-card) { overflow-wrap: anywhere; }
+#quizView :is(#timeAttackTimer, #timeAttackCounter, #quizCardCounter, #scrambleCounter) {
+  direction: ltr;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (min-width: 769px) {
+  #legendTopBar { width: min(1168px, calc(100vw - 28px)); }
+  body:has(#worldsView:not([style*="none"]), #quizView:not([style*="none"]),
+    #personalControls:not([style*="none"])) {
+    --content-max: 1168px;
+  }
+  body:has(#worldsView:not([style*="none"]), #quizView:not([style*="none"]),
+    #personalControls:not([style*="none"])) .main-content { padding-inline: 24px !important; }
+  body:has(#personalControls:not([style*="none"])) { --content-max: 1060px; }
+  body.treasure-mode { --content-max: 1080px; }
+  #worldsView:not([style*="none"]):has(> .worlds-tabs:not([hidden])) {
+    padding-block-start: 4px;
+  }
+  .main-content:has(#worldsView:not([style*="none"]) > .worlds-tabs:not([hidden])) > .page-header { display: none; }
+  #worldsView > .worlds-hero { text-align: center; margin-block-end: 16px; }
+  #worldsView > .worlds-tabs:not([hidden]) { margin: 0 auto 22px; }
+  .published-card-grid, .worlds-grid {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 237px), 1fr));
+    gap: 16px;
+  }
+  :is(.published-card-grid, .worlds-grid):not(:has(> :nth-child(4))) {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 237px), min(32%, 340px)));
+    justify-content: center;
+  }
+  .published-card, .world-card, .quiz-mode-card { min-width: 0; overflow-wrap: anywhere; }
+  .published-active-journey { padding: 15px 18px; gap: 14px; }
+  .published-active-journey-copy strong { font-size: .95rem; }
+  .published-content-view:has(> .published-card-grid) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+  .published-content-view:has(> .published-card-grid) > :is(.published-active-journey, .published-hub-intro) {
+    margin-block-end: 0;
+  }
+  .published-route-view:has(.published-level-section, .published-journey-rail, .published-word-toolbar) {
+    max-width: 940px;
+    margin-inline: auto;
+  }
+  .published-gate-quiz-card { width: min(100%, 680px); }
+  .quiz-view { justify-content: flex-start; min-height: auto; padding-block: 6px 16px; }
+  .quiz-modes-view { max-width: 100%; padding: clamp(20px, 2.4vw, 32px); }
+  .quiz-mode-group + .quiz-mode-group { margin-block-start: 20px; }
+  .quiz-modes-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 12px; }
+  .quiz-mode-card { text-align: start; min-height: 132px; }
+  .quiz-mode-group > p { max-width: 76ch; }
+  #quizView :is(.quiz-play-view, #quizViewCard) { width: 100%; max-width: 680px; }
+  #quizView #quizViewCard { max-width: 560px; }
+  #quizView #quizMatchingView { max-width: 760px; }
+  #quizViewCard :is(.card-container, .quiz-controls) { max-width: none; }
+  body.quiz-active .main-content { padding-top: clamp(24px, 5dvh, 48px) !important; }
+  body.quiz-active .main-content > .page-header { max-width: 680px; margin-inline: auto; }
+  #quizView .quiz-challenge-card { min-height: 242px; }
+  #quizView .quiz-card-bar { max-width: none; }
+  .gate-lesson-overlay { padding-block: clamp(14px, 3.5dvh, 42px); }
+  .gate-lesson { width: min(100%, 800px); }
+  .gate-lesson-workspace, .gate-lesson-footer { width: min(100%, 660px); justify-self: center; }
+}
+
+@media (min-width: 1000px) {
+  .quiz-mode-group .quiz-mode-runner .runner-mode-preview {
+    width: min(100%, 186px);
+    height: auto;
+    aspect-ratio: 240 / 132;
+    margin-inline: 0;
+  }
+}
+
+@media (min-width: 940px) and (hover: hover) and (pointer: fine) {
+  .main-content:has(#personalControls:not([style*="none"])) > .page-header > .header-top {
+    position: sticky;
+    inset-block-start: var(--dictionary-tools-top, 76px);
+    z-index: 31;
+  }
+  .main-content:has(#personalControls:not([style*="none"])) .search-bar-row {
+    position: sticky;
+    inset-block-start: var(--dictionary-tools-top, 76px);
+  }
+}
+
+@media (min-width: 940px) {
+  .dictionary-layout:has(#personalControls:not([style*="none"])) {
+    display: grid;
+    grid-template-columns: minmax(0, .96fr) minmax(0, 1.04fr);
+    align-items: start;
+    gap: clamp(18px, 2vw, 26px);
+  }
+  .dictionary-layout:has(#personalControls:not([style*="none"])) :is(.dictionary-workspace, .dictionary-workspace-scroll, .dictionary-list-panel) {
+    display: block;
+    min-width: 0;
+  }
+  .main-content:has(#personalControls:not([style*="none"])) > .page-header > .header-top { max-inline-size: 45%; }
+  .dictionary-layout:has(#personalControls:not([style*="none"])) .dictionary-workspace {
+    position: sticky;
+    top: var(--workspace-top, calc(var(--legend-top-h) + 24px + var(--sync-status-offset, 0px)));
+    min-height: 0;
+  }
+  .dictionary-workspace-scroll {
+    max-height: var(--workspace-height, calc(100dvh - var(--legend-top-h) - 116px - var(--sync-status-offset, 0px)));
+    overflow: auto;
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--text-gray) 45%, transparent) transparent;
+    scrollbar-gutter: stable;
+    scroll-padding-block: 16px 34px;
+    overflow-anchor: none;
+    padding: 2px 4px 12px;
+    border-radius: 14px;
+    direction: ltr;
+  }
+  .dictionary-workspace-content { display: block; direction: rtl; }
+  [dir="ltr"] .dictionary-workspace-scroll { direction: rtl; }
+  [dir="ltr"] .dictionary-workspace-content { direction: ltr; }
+  .dictionary-workspace-content > #personalControls { margin-block: 0 12px; }
+  .dictionary-detail-slot:has(.dictionary-detail:not([hidden])) { padding-block-end: 12px; }
+  .dictionary-workspace:has(#personalControls:not([style*="none"]):not(.selection-hidden)) .dictionary-detail:not([hidden]) {
+    display: block;
+    margin-block: 0;
+    overflow-wrap: anywhere;
+    transition: background-color 160ms ease, border-color 160ms ease, opacity 160ms ease;
+  }
+  .dictionary-detail[data-preview="true"] {
+    opacity: .87;
+    border-color: color-mix(in srgb, var(--accent) 25%, var(--border));
+    background-color: color-mix(in srgb, var(--card-bg) 79%, transparent);
+  }
+  .dictionary-detail[data-preview="true"] :is(.star-btn, .dictionary-detail-actions) { opacity: .43; }
+  .dictionary-detail[data-preview="true"] :is(.star-btn, .dictionary-detail-actions) { pointer-events: none; }
+  .dictionary-quick-stats.card-box { margin-block: 0; }
+  .dictionary-quick-stats h2, .dictionary-selection-heading h2 { margin: 0; color: var(--text-white); font-size: 1.04rem; }
+  .dictionary-quick-stats dl { margin: 14px 0 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .dictionary-quick-stats dl > div {
+    min-width: 0;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface-bg);
+  }
+  .dictionary-quick-stats dd { margin-block-start: 3px; font-size: 1.16rem; }
+  .dictionary-selection-heading h2 { display: block; }
+  .dictionary-selection-heading { flex-wrap: wrap; }
+  .dictionary-selection-heading [role="status"] {
+    color: var(--accent);
+    background: var(--accent-soft);
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-variant-numeric: tabular-nums;
+  }
+  #selectionActionBar { margin-block: 0; padding: 16px; }
+  .dictionary-selection-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-block-start: 12px; }
+  #selectionActionBar:has(#dictionaryWorldManage:not([hidden])) .dictionary-selection-actions { display: none; }
+  .dictionary-manage-desktop:not([hidden]) { display: inline-block !important; }
+  .dictionary-manage-mobile { display: none; }
+  #dictionaryWorldManage:not([hidden]) { margin-block-start: 14px; padding-block-start: 14px; border-block-start: 1px solid var(--border); }
+  #dictionaryWorldManage .modal-content {
+    position: relative;
+    width: 100%;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    box-shadow: none;
+    background: transparent;
+    text-align: start;
+    animation: none;
+    overflow: visible;
+  }
+  #dictionaryWorldManage .modal-icon { display: none; }
+  #dictionaryWorldManage #worldManageSummary { display: none; }
+  #dictionaryWorldManage :is(h2, p) { margin-block: 0 10px; }
+  #dictionaryWorldManage h2 { font-size: 1rem; }
+  #dictionaryWorldManage .world-manage-targets { max-height: none; }
+  #dictionaryWorldManage .world-manage-target { text-align: start; }
+  #dictionaryWorldManage .custom-world-form { margin-block: 0 12px; }
+  .dictionary-detail-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 14px;
+    margin-block-end: 8px;
+  }
+  .dictionary-detail-header h2 { color: var(--text-white); margin: 0; font-size: clamp(1.35rem, 2.3vw, 1.85rem); }
+  .dictionary-detail-word { min-width: 0; display: flex; align-items: center; gap: 7px; }
+  .dictionary-detail-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  .dictionary-detail .meaning-text { margin-block: 0 8px; }
+  .dictionary-detail .word-card-details { display: grid; margin-block: 14px 0; }
+  .dictionary-detail .word-detail-row {
+    grid-template-columns: minmax(104px, max-content) minmax(0, 1fr);
+    justify-items: start;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+  }
+  .dictionary-detail .word-detail-row > span { text-align: start; }
+  .dictionary-layout #list .word-card .word-card-details { display: none; }
+  .dictionary-layout .word-card.dictionary-detail-selected { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--card-bg)); }
+  .dictionary-list-panel .search-bar-row { margin-block-start: 0; }
+  .dictionary-detail :is(button, a):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+}
+
+.viewport-edges, .workspace-edges {
+  pointer-events: none;
+  --edge-color: var(--main-bg, var(--card-bg));
+  --edge-depth: clamp(54px, 10dvh, 94px);
+}
+.viewport-edges { position: fixed; inset: 0; z-index: 990; }
+.viewport-edges::before, .viewport-edges::after,
+.workspace-edges::before, .workspace-edges::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  height: var(--edge-depth);
+  --edge-gradient: linear-gradient(var(--edge-direction),
+    color-mix(in srgb, var(--edge-color) 66%, transparent) 0%,
+    color-mix(in srgb, var(--edge-color) 49%, transparent) 23%,
+    color-mix(in srgb, var(--edge-color) 22%, transparent) 57%,
+    color-mix(in srgb, var(--edge-color) 5%, transparent) 83%, transparent 100%);
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+.viewport-edges::before, .workspace-edges::before {
+  top: 0;
+  --edge-direction: to bottom;
+}
+.viewport-edges::after, .workspace-edges::after {
+  bottom: 0;
+  --edge-direction: to top;
+}
+.viewport-edges::before, .viewport-edges::after {
+  background: var(--edge-gradient);
+}
+.viewport-edges[data-top]::before, .viewport-edges[data-bottom]::after,
+.workspace-edges[data-top]::before, .workspace-edges[data-bottom]::after { opacity: 1; }
+body:is(.quiz-active, .runner-input-active) > .viewport-edges { display: none; }
+body.perf-balanced .viewport-edges { --edge-depth: clamp(50px, 9.4dvh, 82px); }
+body.perf-stable .viewport-edges { --edge-depth: clamp(44px, 8.6dvh, 74px); }
+body:is(.perf-turbo, .low-end-device) .viewport-edges { --edge-depth: clamp(38px, 7.6dvh, 66px); }
+@supports ((backdrop-filter: blur(1px)) and (mask-image: linear-gradient(black, transparent))) {
+  body.perf-ultra:not(.low-end-device) :is(.viewport-edges, .workspace-edges)::before,
+  body.perf-ultra:not(.low-end-device) :is(.viewport-edges, .workspace-edges)::after {
+    backdrop-filter: blur(4px);
+    mask-image: linear-gradient(var(--edge-direction), #000, #000a 35%, #0003 68%, transparent);
+  }
+}
+@media (min-width: 940px) and (min-height: 421px) {
+  .dictionary-workspace-scroll[data-end-buffer] { padding-block-end: calc(12px + clamp(30px, 8dvh, 58px)); }
+  .dictionary-layout:has(#personalControls:not([style*="none"])) .workspace-edges {
+    display: block;
+    position: absolute;
+    inset-block: 0;
+    inset-inline: 0 9px;
+    border-radius: 14px;
+    overflow: clip;
+    --edge-depth: 38px;
+  }
+  .workspace-edges::before, .workspace-edges::after {
+    background: var(--edge-gradient);
+  }
+  @supports (mask-image: linear-gradient(black, transparent)) {
+    .dictionary-workspace-scroll { --workspace-mask-start: #000; --workspace-mask-end: #000; }
+    .dictionary-workspace-scroll[data-top] { --workspace-mask-start: transparent; }
+    .dictionary-workspace-scroll[data-bottom] { --workspace-mask-end: transparent; }
+    .dictionary-workspace-scroll:is([data-top], [data-bottom]) {
+      mask-image: linear-gradient(to bottom, var(--workspace-mask-start), #000 34px, #000 calc(100% - 34px), var(--workspace-mask-end));
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  body :is(.viewport-edges, .workspace-edges)::before,
+  body :is(.viewport-edges, .workspace-edges)::after,
+  body .dictionary-detail { transition: none !important; }
+}
+
+@media (max-height: 660px) {
+  .gate-lesson { --lesson-gap: 10px; }
+  .gate-lesson-header { padding-block: 8px 5px; }
+  .gate-lesson-meter { padding-block-end: 9px; }
+  .gate-lesson-stage { padding-block-start: 12px; scroll-padding-block: 12px; }
+  .gate-lesson-overlay { padding-block: 0; }
+  #quizView .quiz-challenge-card { min-height: 0; padding-block: 16px; gap: 12px; }
+  #quizViewCard .card-container { min-height: 240px; height: 46dvh; margin-block-end: 14px; }
+}
+
+@media (min-width: 769px) and (max-height: 660px) {
+  .gate-lesson-overlay { padding-block: 10px; }
+}
+
+@media (min-width: 940px) and (max-height: 420px) {
+  .dictionary-layout:has(#personalControls:not([style*="none"])) .dictionary-workspace { position: static; }
+  .dictionary-workspace-scroll { max-height: none; overflow: visible; }
+}
