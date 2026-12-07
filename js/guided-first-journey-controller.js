@@ -171,8 +171,7 @@
 
   function canPresent() {
     const dictionary = root.LootLinguaPersonalDictionaryOnboarding?.getState?.();
-    return active() && !root.LootLinguaSmartOnboarding?.coordinatesLegacy?.() && !root.__entryExperienceActive &&
-      !root.LootLinguaGateLessonView?.isOpen?.() &&
+    return active() && !root.__entryExperienceActive &&
       !root.hasActiveLearningQuiz?.() &&
       document.getElementById?.('appAuthDialogShell')?.hidden !== false &&
       !document.documentElement.classList.contains('journey-auth-active') &&

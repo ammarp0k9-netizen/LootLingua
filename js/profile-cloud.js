@@ -3,9 +3,7 @@
 import { getApps }  from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, doc, getDoc, runTransaction, onSnapshot } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
-import { GUIDE_TOUR, guideStorageKey } from './guide-coverage.mjs';
-import { applyProfileIntent, profileOperationId, profileStorageIntents, mergeOnboardingProgress } from './profile-sync-policy.mjs?v=streak-days-1';
-import { needsStreakSettlement, streakCalendar, streakTimeZone } from './daily-streak.mjs?v=streak-days-1';
+import { applyProfileIntent, profileOperationId, profileStorageIntents, mergeOnboardingProgress } from './profile-sync-policy.mjs?v=20261114-runner-shop-1';
 
 // استخدم التطبيق الموجود فقط بدون إعادة تعريف إذا كان معرف مسبقًا
 let profileApp  = getApps()[0];
@@ -121,74 +119,35 @@ const _profilePreferenceSaves = new Map();
 const _profileTaskQueues = new Map();
 let _profileSnapshotUnsubscribe = null;
 let _profileRetryTimer = null;
-let _profileReadRetryTimer = null;
 let _profileOperationSequence = 0;
 let _profileOperationClock = 0;
 const _profileLocalBaselines = new Map();
-const profilePreviewKey = uid => 'lootlingua:profile-preview:v1:' + encodeURIComponent(uid);
-
-function rememberConfirmedProfile(uid, data) {
-  try {
-    if (!data) { localStorage.removeItem(profilePreviewKey(uid)); return; }
-    const value = JSON.stringify({ data, at: Date.now() });
-    if (value.length <= 350000) localStorage.setItem(profilePreviewKey(uid), value);
-  } catch (_) {}
-}
-
-function readProfilePreview(uid) {
-  try {
-    const cached = JSON.parse(localStorage.getItem(profilePreviewKey(uid)) || 'null');
-    return cached?.data && Date.now() - cached.at < 7 * 86400000 ? cached.data : null;
-  } catch (_) { return null; }
-}
-
-function scheduleProfileReadRecovery(user, delay = 10000) {
-  clearTimeout(_profileReadRetryTimer);
-  if (!user?.uid || window.navigator?.onLine === false) return;
-  const owner = captureProfileOwner(user);
-  if (!owner) return;
-  _profileReadRetryTimer = setTimeout(() => {
-    if (!isProfileOwnerCurrent(owner) || !window.__lootlinguaProfileSnapshot?.readFailed) return;
-    if (window.LootLinguaCloudBackoff?.reason?.()) { scheduleProfileReadRecovery(user); return; }
-    void window.loadProfileFromCloud(user, { profileOwner: owner });
-  }, Math.max(delay, window.LootLinguaCloudBackoff?.remaining() || 0));
-}
 
 function profileOutboxPrefix(uid) { return `lootlingua:profile-outbox:v1:${uid}:`; }
 function botsOutboxPrefix(uid) { return `lootlingua:profile-outbox:bots-v1:${uid}:`; }
 function treasureOutboxPrefix(uid) { return `lootlingua:profile-outbox:treasure-v1:${uid}:`; }
 function runnerOutboxPrefix(uid) { return `lootlingua:profile-outbox:runner-v1:${uid}:`; }
-function streakOutboxPrefix(uid) { return `lootlingua:profile-outbox:streak-v1:${uid}:`; }
-function rejectedProfilePrefix(uid) { return `lootlingua:profile-rejected:v1:${uid}:`; }
 function profileOutboxPrefixes(uid) {
-  return [profileOutboxPrefix(uid), botsOutboxPrefix(uid), treasureOutboxPrefix(uid), runnerOutboxPrefix(uid), streakOutboxPrefix(uid)];
+  return [profileOutboxPrefix(uid), botsOutboxPrefix(uid), treasureOutboxPrefix(uid), runnerOutboxPrefix(uid)];
 }
 function profileReceiptId(id) {
   const encoded = encodeURIComponent(id);
   if (encoded.length > 1200) throw new Error('Profile operation identifier is too long');
   return `xp_event_profile_sync_v1_${encoded}`;
 }
-function readProfileOutbox(uid, includeRejected = false) {
+function readProfileOutbox(uid) {
   const prefixes = profileOutboxPrefixes(uid);
-  if (includeRejected) prefixes.push(rejectedProfilePrefix(uid));
   const operations = [];
   for (let index = 0; index < localStorage.length; index++) {
     const key = localStorage.key(index);
     if (!key || !prefixes.some(prefix => key.startsWith(prefix))) continue;
     try {
       const operation = JSON.parse(localStorage.getItem(key));
-      if (operation?.version === 1 && operation.uid === uid && operation.id && Array.isArray(operation.commands) &&
-          (includeRejected || !operation.rejected)) operations.push({ ...operation, key });
+      if (operation?.version === 1 && operation.uid === uid && operation.id && Array.isArray(operation.commands)) operations.push({ ...operation, key });
     } catch (_) {}
   }
   return operations.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
 }
-window.LootLinguaOperations?.setSyncSource?.('profile', uid => {
-  const items = readProfileOutbox(uid, true);
-  const rejected = items.filter(item => item.rejected);
-  return { pending: items.length - rejected.length, rejected: rejected.length,
-    rejections: rejected.map(item => ({ scope: 'profile', type: item.commands[0]?.type, reason: item.rejected })) };
-});
 function enqueueProfileTask(owner, task) {
   const key = JSON.stringify([owner?.uid, owner?.generation, owner?.epoch]);
   const previous = _profileTaskQueues.get(key) || Promise.resolve();
@@ -208,8 +167,8 @@ function syncOnboardingProgress(data, owner) {
   const discovery = read(discoveryKey) || { version: 1, features: {} };
   const features = { ...(discovery.features || {}) };
   let changed = false;
-  for (const tour of ['treasure', 'quiz', 'starred', 'custom-worlds', 'personal-dictionary', 'public-world-guide', GUIDE_TOUR]) {
-    const separateKey = tour === 'personal-dictionary' ? personalKey : tour === 'public-world-guide' ? worldGuideKey : tour === GUIDE_TOUR ? guideStorageKey(owner.uid) : '';
+  for (const tour of ['treasure', 'quiz', 'starred', 'custom-worlds', 'personal-dictionary', 'public-world-guide']) {
+    const separateKey = tour === 'personal-dictionary' ? personalKey : tour === 'public-world-guide' ? worldGuideKey : '';
     const local = separateKey ? read(separateKey) : features[tour];
     const remote = data.onboardingProgress?.[tour];
     const merged = mergeOnboardingProgress(tour, remote, local);
@@ -304,23 +263,14 @@ function queueProfileCommands(commands, options = {}) {
   // out of their queue so they cannot receipt a game command as unsupported.
   const hasRunnerPurchase = commands.some(command => command.type === 'runner-purchase' ||
     command.type === 'guest-import' && command.profile?.runnerUnlocks?.length);
-  const prefix = commands.some(command => command.type === 'streak-check' || command.streakAt)
-    ? streakOutboxPrefix(owner.uid)
-    : hasRunnerPurchase ? runnerOutboxPrefix(owner.uid)
+  const prefix = hasRunnerPurchase ? runnerOutboxPrefix(owner.uid)
     : commands.every(command => command.type.startsWith('treasure-') || command.type === 'guest-import' && command.profile?.extraChestState)
     ? treasureOutboxPrefix(owner.uid)
     : commands.every(command => command.type.startsWith('bots-')) ? botsOutboxPrefix(owner.uid) : profileOutboxPrefix(owner.uid);
   const key = `${prefix}${encodeURIComponent(id)}`;
-  if (localStorage.getItem(key) && options.skipQueued) return id;
   if (!localStorage.getItem(key)) {
     _profileOperationClock = Math.max(Date.now(), _profileOperationClock + 1);
-    try {
-      localStorage.setItem(key, JSON.stringify({ version: 1, uid: owner.uid, id, commands, createdAt: _profileOperationClock }));
-      window.LootLinguaOperations?.syncStorageFailure?.(owner.uid, 'profile', false);
-    } catch (error) {
-      window.LootLinguaOperations?.syncStorageFailure?.(owner.uid, 'profile', true);
-      throw error;
-    }
+    localStorage.setItem(key, JSON.stringify({ version: 1, uid: owner.uid, id, commands, createdAt: _profileOperationClock }));
   }
   if (options.project !== false && window.__lootlinguaProfileSnapshot?.uid === owner.uid) {
     applyCanonicalProfile(window.__lootlinguaProfileSnapshot.data, owner);
@@ -332,29 +282,6 @@ window.queueProfileIntent = function(intent) {
   if (!intent || typeof intent !== 'object' || !intent.type) return null;
   return queueProfileCommands([JSON.parse(JSON.stringify(intent))]);
 };
-function currentStreakProfile() {
-  const owner = captureProfileOwner();
-  const snapshot = window.__lootlinguaProfileSnapshot;
-  return owner && snapshot?.uid === owner.uid && !snapshot.readFailed ? snapshot.data : null;
-}
-
-window.checkCloudDailyStreak = function(at = Date.now()) {
-  const profile = currentStreakProfile();
-  if (!profile) return;
-  const timeZone = streakTimeZone(profile);
-  const { today } = streakCalendar(at, timeZone);
-  if (!needsStreakSettlement(profile, today)) return;
-  return queueProfileCommands([{ type: 'streak-check', day: today, streakAt: at, streakTimeZone: timeZone }], { project: false, skipQueued: true });
-};
-
-window.recordCloudStreakLearningDay = function(at = Date.now()) {
-  const profile = currentStreakProfile();
-  const timeZone = streakTimeZone(profile);
-  const { today } = streakCalendar(at, timeZone);
-  if (profile?.lastActivityDate >= today) return true;
-  return queueProfileCommands([{ type: 'learning-day', day: today, streakAt: at, streakTimeZone: timeZone }], { project: false, skipQueued: true });
-};
-
 window.recordProfileStorageMutation = function(key, before, after) {
   if (window.__profileHydrating || !profileAuth.currentUser || !_profileLocalBaselines.has(profileAuth.currentUser.uid)) return;
   const commands = profileStorageIntents(key, before, after);
@@ -367,7 +294,6 @@ async function transactProfileOutbox(owner, options = {}) {
   const reference = doc(profileDb, 'users', owner.uid, 'meta', 'profile');
   const results = {};
   let persistedData = null;
-  let streakFreezesUsed = 0;
   while (current()) {
     const operations = readProfileOutbox(owner.uid).slice(0, 20);
     if (!operations.length) break;
@@ -388,7 +314,6 @@ async function transactProfileOutbox(owner, options = {}) {
       const original = snapshots[0].exists() ? snapshots[0].data() : {};
       let profile = original;
       const outcomes = {};
-      let committedFreezes = 0;
       const consumed = new Set(consumedIds.filter((_id, index) => snapshots[1 + operations.length + index].exists()));
       const confirmed = new Set(unlockIds.filter((_id, index) => snapshots[1 + operations.length + consumedIds.length + index].exists()));
       const newConsumed = new Set();
@@ -399,18 +324,15 @@ async function transactProfileOutbox(owner, options = {}) {
         }
         const before = profile;
         let applied = false, reason = '', reward;
-        let freezes = 0;
         for (const command of operation.commands) {
           const next = applyProfileIntent(profile, command, { consumedExtraIds: consumed, confirmedXP: confirmed.has(String(command.lockId)) });
           if (next.reason) { reason = next.reason; profile = before; break; }
           profile = next.profile;
           applied ||= next.applied;
           if (next.effects.reward) reward = next.effects.reward;
-          freezes += next.effects.streakFreezesUsed || 0;
           if (next.effects.consumedExtraId) { consumed.add(next.effects.consumedExtraId); newConsumed.add(next.effects.consumedExtraId); }
         }
         outcomes[operation.id] = { applied: !reason && applied, reason, ...(!reason && reward ? { reward } : {}) };
-        if (!reason && applied) committedFreezes += freezes;
         // Chest rewards are committed with the profile and acknowledged here.
         transaction.set(receiptRefs[index], { type: 'profile-sync-v1', operationId: operation.id, result: outcomes[operation.id], createdAt: new Date() });
       });
@@ -421,7 +343,7 @@ async function transactProfileOutbox(owner, options = {}) {
         transaction.set(reference, profile, { merge: true });
       }
       for (const id of newConsumed) transaction.set(doc(profileDb, 'users', owner.uid, 'meta', profileReceiptId(`extra-consumed:${id}`)), { type: 'profile-extra-consumed-v1', createdAt: new Date() });
-      return { profile, outcomes, committedFreezes };
+      return { profile, outcomes };
     });
     if (!current()) return { saved: false, reason: 'auth/identity-changed' };
     if (options.verify === true) {
@@ -432,61 +354,37 @@ async function transactProfileOutbox(owner, options = {}) {
       result.profile = verification.data();
     }
     persistedData = result.profile;
-    streakFreezesUsed += result.committedFreezes;
     Object.assign(results, result.outcomes);
-    for (const operation of operations) {
-      const failure = result.outcomes[operation.id]?.reason;
-      if (failure && window.LootLinguaOperations) {
-        const { key, ...stored } = operation;
-        localStorage.setItem(rejectedProfilePrefix(owner.uid) + encodeURIComponent(operation.id), JSON.stringify({ ...stored, rejected: failure }));
-        localStorage.removeItem(key);
-      } else localStorage.removeItem(operation.key);
-    }
+    for (const operation of operations) localStorage.removeItem(operation.key);
     const known = window.__lootlinguaProfileSnapshot;
     if (known?.uid !== owner.uid || Number(known.data?._syncRevision || 0) <= Number(persistedData?._syncRevision || 0)) {
       window.__lootlinguaProfileSnapshot = { uid: owner.uid, exists: true, data: persistedData, readFailed: false };
     }
   }
-  return { saved: current(), profile: persistedData, results, streakFreezesUsed };
+  return { saved: current(), profile: persistedData, results };
 }
 window.flushProfileIntents = function(options = {}) {
   const owner = options.profileOwner || captureProfileOwner();
   if (!isProfileOwnerCurrent(owner)) return Promise.resolve({ saved: false, reason: 'auth/identity-changed' });
   const work = async () => {
-    if (!readProfileOutbox(owner.uid).length) return { saved: true, profile: null, results: {} };
-    const operations = window.LootLinguaOperations;
-    let reason, rejected;
-    operations?.syncActivity?.(owner.uid, 'profile', { active: true });
     try {
       compactPresentationIntents(owner);
       window.LootLinguaCloudBackoff?.assertAvailable();
       const outcome = await transactProfileOutbox(owner, options);
-      if (outcome.saved && outcome.profile) {
-        applyCanonicalProfile(outcome.profile, owner);
-        rememberConfirmedProfile(owner.uid, outcome.profile);
-        if (outcome.streakFreezesUsed) window.announceDailyStreakFreeze?.(outcome.streakFreezesUsed);
-      }
+      if (outcome.saved && outcome.profile) applyCanonicalProfile(outcome.profile, owner);
       if (outcome.saved && outcome.profile) { window.__lootlinguaLastProfileSaveFailure = null; window.LootLinguaCloudBackoff?.recovered(); }
       return outcome;
     } catch (error) {
       if (isProfileOwnerCurrent(owner)) {
-        const failure = window.LootLinguaCloudBackoff?.classify(error);
-        if (!failure?.temporary) reportProfileSaveFailure(error, `users/${owner.uid}/meta/profile`, 'transaction-sync', {});
-        reason = failure?.reason;
-        if (failure?.temporary === false) rejected = failure.reason;
+        reportProfileSaveFailure(error, `users/${owner.uid}/meta/profile`, 'transaction-sync', {});
         clearTimeout(_profileRetryTimer);
         const quotaDelay = window.LootLinguaCloudBackoff?.pause(error) || (error?.code === 'resource-exhausted' ? 60000 : 0);
-        if (failure?.temporary !== false && reason !== 'offline') {
-          _profileRetryTimer = setTimeout(() => window.flushProfileIntents?.(), Math.max(5000, quotaDelay));
-        }
+        _profileRetryTimer = setTimeout(() => window.flushProfileIntents?.(), Math.max(5000, quotaDelay));
       }
-      return { saved: false, deferred: Boolean(reason && !rejected), reason: error?.code || 'profile/sync-failed' };
-    } finally { operations?.syncActivity?.(owner.uid, 'profile', { reason, failure: rejected }); }
+      return { saved: false, reason: error?.code || 'profile/sync-failed' };
+    }
   };
-  const locked = () => window.navigator?.locks
-    ? window.navigator.locks.request('lootlingua:profile-flush:' + owner.uid, () => isProfileOwnerCurrent(owner) ? work() : { saved: false, reason: 'auth/identity-changed' })
-    : work();
-  return options.insideProfileTask ? locked() : enqueueProfileTask(owner, locked);
+  return options.insideProfileTask ? work() : enqueueProfileTask(owner, work);
 };
 window.commitProfileIntent = async function(intent) {
   const owner = captureProfileOwner();
@@ -502,21 +400,11 @@ window.commitProfileIntent = async function(intent) {
   }
   return { ...outcome, ...result, operationId: id };
 };
-window.hasPendingProfileIntent = function(type) {
-  const uid = profileAuth.currentUser?.uid;
-  return Boolean(uid && readProfileOutbox(uid).some(item => item.commands.some(command => command.type === type)));
-};
-window.addEventListener?.('online', () => {
-  window.flushProfileIntents?.();
-  if (window.__lootlinguaProfileSnapshot?.readFailed) scheduleProfileReadRecovery(profileAuth.currentUser, 150);
-});
+window.addEventListener?.('online', () => window.flushProfileIntents?.());
 window.addEventListener?.('storage', (event) => {
   const uid = profileAuth.currentUser?.uid || '';
   if (event.key?.startsWith('lootlingua:profile-outbox:') &&
-      profileOutboxPrefixes(uid).some(prefix => event.key.startsWith(prefix))) {
-    window.LootLinguaOperations?.syncNotify?.();
-    scheduleProfileFlush();
-  }
+      profileOutboxPrefixes(uid).some(prefix => event.key.startsWith(prefix))) scheduleProfileFlush();
 });
 
 function captureProfileOwner(user = profileAuth.currentUser) {
@@ -699,14 +587,11 @@ window.loadProfileFromCloud = async function(user, options = {}) {
       if (!isCurrent()) return abandoned();
     }
     if (!isCurrent()) return abandoned();
-    window.LootLinguaCloudBackoff?.assertAvailable?.();
     const snap = await getDoc(doc(profileDb, "users", user.uid, "meta", "profile"));
     if (!isCurrent()) return abandoned();
-    if (snap.metadata?.fromCache) throw Object.assign(new Error('A server profile is not available.'), { code: 'unavailable' });
     profileReadCompleted = true;
     outcome.loaded = true;
     const cloudData = snap.exists() ? snap.data() : null;
-    rememberConfirmedProfile(user.uid, cloudData);
     window.__lootlinguaProfileSnapshot = {
       uid: user.uid,
       exists: snap.exists(),
@@ -818,7 +703,6 @@ window.loadProfileFromCloud = async function(user, options = {}) {
       const known = window.__lootlinguaProfileSnapshot;
       if (known?.uid === owner.uid && Number(known.data?._syncRevision || 0) > Number(data?._syncRevision || 0)) return;
       window.__lootlinguaProfileSnapshot = { uid: owner.uid, exists: true, data, readFailed: false };
-      rememberConfirmedProfile(owner.uid, data);
       applyCanonicalProfile(data, owner);
     }, (error) => {
       if (isCurrent()) console.error('loadProfile: live synchronization unavailable', error);
@@ -826,31 +710,23 @@ window.loadProfileFromCloud = async function(user, options = {}) {
     if (readProfileOutbox(owner.uid).length) scheduleProfileFlush();
   } catch (e) {
     if (!isCurrent()) return abandoned();
-    const backoff = window.LootLinguaCloudBackoff;
-    const temporary = backoff?.classify?.(e).temporary;
     if (!profileReadCompleted) {
-      const cached = temporary ? readProfilePreview(owner.uid) : null;
       window.__lootlinguaProfileSnapshot = {
         uid: user?.uid || '',
         exists: false,
-        data: cached,
+        data: null,
         readFailed: true,
       };
       window.dispatchEvent(new CustomEvent('lootlingua:profile-snapshot', {
         detail: window.__lootlinguaProfileSnapshot,
       }));
-      if (cached && isCurrent()) {
-        applyCanonicalProfile(cached, owner);
-        outcome.loaded = true;
-      }
-      if (temporary) { backoff.pause(e); scheduleProfileReadRecovery(user); }
     }
     if (accepted?.profile && options.requirePendingProfileCommit &&
         typeof window.resetLootlinguaProfileState === 'function') {
       window.resetLootlinguaProfileState({ clearDisplayName: true, resetTheme: true });
       if (isCurrent()) window.mergeLootlinguaProfileFromCloud?.(accepted.profile);
     }
-    if (!temporary) console.error("loadProfile:", { code: e?.code, message: e?.message }, e);
+    console.error("loadProfile:", { code: e?.code, message: e?.message }, e);
   }
   finally {
     if (isCurrent()) {
@@ -880,7 +756,6 @@ onAuthStateChanged(profileAuth, (user) => {
   _profileSnapshotUnsubscribe?.();
   _profileSnapshotUnsubscribe = null;
   clearTimeout(_profileRetryTimer);
-  clearTimeout(_profileReadRetryTimer);
   _profileRetryTimer = null;
   window.__applyingCloudProfile = false;
   window._profileLoaded = false;

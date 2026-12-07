@@ -418,14 +418,12 @@ function isLootOpeningCurrent(operation) {
 async function revealDailyLootReward(state, reward, operation = captureLootOpening()) {
   if (!isLootOpeningCurrent(operation)) return false;
   if (operation.owner !== 'guest') {
-    if (window.hasPendingProfileIntent?.('loot-open')) return false;
     try {
       if (typeof window.commitProfileIntent !== 'function') throw new Error('Profile sync is not ready.');
       const result = await window.commitProfileIntent({
         type: 'loot-open', eventId: operation.eventId, reward, at: Date.now(), day: todayStr(),
       });
       if (!isLootOpeningCurrent(operation)) return false;
-      if (result?.deferred) { renderTreasureRoom(); return false; }
       if (result?.saved !== true || result?.applied !== true) {
         showToast(result?.saved === true ? 'لم يُفتح صندوق جديد. تم تحديث حالته من حسابك.' :
           'تعذّر تأكيد فتح الصندوق. ستتحدث حالته عند عودة المزامنة.', 'warning', 5000);
@@ -453,7 +451,6 @@ async function revealDailyLootReward(state, reward, operation = captureLootOpeni
   state.lastOpenAt = Date.now();
   state.lastOpenDay = todayStr();
   if (reward.type === 'freeze') {
-    window.checkAndUpdateStreak?.();
     saveStreakFreezeCount(getStreakFreezeCount() + (reward.freezes || 1));
     state.freezesEarned = (state.freezesEarned || 0) + (reward.freezes || 1);
   }
@@ -1289,8 +1286,7 @@ async function readPublishedJourneyContext(worldId, options) {
     const retry = () => retryPublishedJourneyReconciliation(worldId);
     setPublishedJourneyError(error, 'journey-reconciliation', retry, worldId);
     return {
-      journey: fallbackJourney || (window.LootLinguaCloudBackoff?.classify?.(error).temporary
-        ? window.LootLinguaJourneyCloud?.cachedJourneyForLearning?.(worldId) : null),
+      journey: fallbackJourney,
       activeJourney: fallbackActiveJourney,
       levelPlacementOverviews: publishedContentState.levelPlacementOverviews,
       graph: publishedContentState.journeyGraph,
@@ -2082,11 +2078,6 @@ async function beginPublishedLevelPlacement(world, cefrLevel) {
 }
 
 async function maybeRenderPublishedLevelPlacementResume(journey, generation) {
-  const pending = window.LootLinguaJourneyCloud?.readPendingLevelPlacement?.(journey?.worldId || publishedContentState.route?.params?.worldId);
-  if (pending) {
-    if (generation === publishedContentState.generation) renderPublishedLevelPlacementAssessment(pending);
-    return true;
-  }
   const placement = getLevelPlacementContract();
   if (!placement.shouldResumeLevelPlacement(null, journey)) return false;
   try {
@@ -2226,18 +2217,6 @@ function renderPublishedLevelPlacementAssessment(bundle) {
   const root = publishedViewRoot();
   if (!root) return;
   const session = bundle.session;
-  if (bundle.pendingCloud && session.status !== 'active') {
-    setPublishedPlacementMode(true);
-    publishedContentState.levelPlacementBundle = bundle;
-    const section = publishedElement('section', 'published-placement-view published-level-placement-view');
-    section.append(
-      publishedElement('h2', '', 'إجابات اختبار المستوى محفوظة'),
-      publishedElement('p', '', 'النتيجة بانتظار الاعتماد السحابي. يمكنك متابعة التعلّم على المحتوى المتاح.'),
-      publishedButton('العودة إلى العوالم', 'published-action-btn', () => window.openPublishedWorldsRoot()),
-    );
-    root.replaceChildren(section);
-    return;
-  }
   if (session.status !== 'active') {
     renderPublishedLevelPlacementResult(bundle);
     return;
@@ -2328,20 +2307,6 @@ async function submitPublishedLevelPlacementAnswer(bundle, question, selectedId)
   const owner = window.auth?.currentUser?.uid;
   const generation = window.__dictionaryNavigationGeneration;
   const current = () => owner === window.auth?.currentUser?.uid && generation === window.__dictionaryNavigationGeneration;
-  const cloud = getJourneyCloudApi();
-  const backoff = window.LootLinguaCloudBackoff;
-  const saveLocally = () => {
-    const draft = cloud.stageLevelPlacementAnswer(bundle, selectedId);
-    if (!current()) return;
-    publishedContentState.levelPlacementPending = false;
-    publishedContentState.levelPlacementFeedback = null;
-    renderPublishedLevelPlacementAssessment(draft);
-  };
-  if ((bundle.pendingCloud || backoff?.reason?.()) && cloud.stageLevelPlacementAnswer) {
-    try { saveLocally(); }
-    catch (error) { showToast('تعذّر حفظ هذه الإجابة على الجهاز. أعد المحاولة.', 'danger', 4800); }
-    return;
-  }
   publishedContentState.levelPlacementPending = true;
   publishedContentState.levelPlacementFeedback = { selectedId: String(selectedId), correct };
   renderPublishedLevelPlacementAssessment(bundle);
@@ -2356,11 +2321,10 @@ async function submitPublishedLevelPlacementAnswer(bundle, question, selectedId)
   try {
     const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     const beforeRound = Number(bundle.session.adaptiveRound || 0);
-    const savePromise = cloud.answerLevelPlacementQuestion(
+    const savePromise = getJourneyCloudApi().answerLevelPlacementQuestion(
       bundle.journey.worldId,
       bundle.session.assessmentId,
-      selectedId,
-      { expectedIndex: Number(bundle.session.currentQuestionIndex) }
+      selectedId
     );
     const [next] = await Promise.all([
       savePromise,
@@ -2389,13 +2353,6 @@ async function submitPublishedLevelPlacementAnswer(bundle, question, selectedId)
     operationUi?.clear();
   } catch (error) {
     if (!current()) { operationUi?.clear(); return; }
-    if (backoff?.classify?.(error).temporary && cloud.stageLevelPlacementAnswer) {
-      backoff.pause(error);
-      try { saveLocally(); operationUi?.clear(); return; }
-      catch (localError) {
-        showToast('تعذّر حفظ هذه الإجابة على الجهاز. أعد المحاولة.', 'danger', 4800);
-      }
-    }
     publishedContentState.levelPlacementPending = false;
     publishedContentState.levelPlacementFeedback = null;
     const resultSaveFailed = String(error?.operation || '') === 'apply-placement-outcome';
@@ -2418,17 +2375,6 @@ async function submitPublishedLevelPlacementAnswer(bundle, question, selectedId)
       .end({ failed: true });
   }
 }
-
-window.addEventListener('lootlingua:level-placement-synchronized', event => {
-  const { owner, bundle } = event.detail || {};
-  const previous = publishedContentState.levelPlacementBundle;
-  if (owner !== window.auth?.currentUser?.uid || !previous?.pendingCloud || !bundle?.session ||
-      previous.session.assessmentId !== bundle.session.assessmentId ||
-      !document.querySelector('.published-level-placement-view')) return;
-  publishedContentState.levelPlacementBundle = bundle;
-  publishedContentState.journey = bundle.journey;
-  renderPublishedLevelPlacementAssessment(bundle);
-});
 
 function appendPublishedLevelPlacementStats(section, session) {
   if (!publishedContentState.levelPlacementReviewOpen) return;
@@ -3291,17 +3237,6 @@ function renderPublishedPlacementAssessment(bundle) {
 
 async function submitPublishedPlacementAnswer(bundle, question, selectedId) {
   if (publishedContentState.placementPending || publishedContentState.placementFeedback) return;
-  const cloud = getJourneyCloudApi();
-  const backoff = window.LootLinguaCloudBackoff;
-  const owner = window.auth?.currentUser?.uid;
-  const navigation = window.__dictionaryNavigationGeneration;
-  const current = () => owner === window.auth?.currentUser?.uid && navigation === window.__dictionaryNavigationGeneration;
-  const stage = () => showPendingLegacyPlacement(cloud.stageLegacyPlacementAnswer(bundle, selectedId));
-  if ((bundle.pendingCloud || backoff?.reason?.()) && cloud.stageLegacyPlacementAnswer) {
-    try { stage(); }
-    catch (_) { showToast('تعذّر حفظ هذه الإجابة على الجهاز. أعد المحاولة.', 'danger', 4800); }
-    return;
-  }
   const correct = String(selectedId) === String(question.contentWordId);
   const finalAnswer = question.questionNumber === question.totalQuestions;
   publishedContentState.placementPending = true;
@@ -3311,12 +3246,11 @@ async function submitPublishedPlacementAnswer(bundle, question, selectedId) {
     const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     await new Promise((resolve) => setTimeout(resolve, reduceMotion ? 120 : 820));
     if (finalAnswer) renderPublishedPlacementSaving(bundle);
-    const result = await cloud.answerPlacementQuestion(
+    const result = await getJourneyCloudApi().answerPlacementQuestion(
       bundle.journey.worldId,
       bundle.session.assessmentId,
-      selectedId, { expectedIndex: Number(bundle.session.currentQuestionIndex) }
+      selectedId
     );
-    if (!current()) return;
     publishedContentState.placementPending = false;
     publishedContentState.placementFeedback = null;
     publishedContentState.placementFinalizationKey = '';
@@ -3330,14 +3264,8 @@ async function submitPublishedPlacementAnswer(bundle, question, selectedId) {
     }
     renderPublishedPlacementResult(result);
   } catch (error) {
-    if (!current()) return;
     publishedContentState.placementPending = false;
     publishedContentState.placementFeedback = null;
-    if (backoff?.classify?.(error).temporary && cloud.stageLegacyPlacementAnswer) {
-      backoff.pause(error);
-      try { stage(); return; }
-      catch (_) { showToast('تعذّر حفظ هذه الإجابة على الجهاز. أعد المحاولة.', 'danger', 4800); }
-    }
     if (finalAnswer) {
       renderPublishedPlacementSaveError(bundle, selectedId, error);
       return;
@@ -3346,31 +3274,6 @@ async function submitPublishedPlacementAnswer(bundle, question, selectedId) {
     renderPublishedPlacementAssessment(bundle);
   }
 }
-
-function showPendingLegacyPlacement(bundle) {
-  publishedContentState.placementPending = false;
-  publishedContentState.placementFeedback = null;
-  publishedContentState.placementBundle = bundle;
-  if (bundle.session.status === 'active') { renderPublishedPlacementAssessment(bundle); return; }
-  const root = publishedViewRoot();
-  if (!root) return;
-  setPublishedPlacementMode(true);
-  const state = publishedElement('section', 'published-placement-transition');
-  state.append(publishedElement('strong', '', 'إجابات الاختبار محفوظة'),
-    publishedElement('span', '', 'النتيجة بانتظار الاعتماد السحابي.'),
-    publishedButton('العودة إلى العوالم', 'published-action-btn', () => window.openPublishedWorldsRoot()));
-  root.replaceChildren(state);
-}
-
-window.addEventListener('lootlingua:legacy-placement-synchronized', event => {
-  const { owner, bundle: result, assessment } = event.detail || {};
-  const pending = publishedContentState.placementBundle;
-  if (owner !== window.auth?.currentUser?.uid || !pending?.pendingCloud || pending.session.assessmentId !== assessment || !result ||
-      !document.querySelector('.published-placement-view, .published-placement-transition')) return;
-  if (!result.completed) renderPublishedPlacementAssessment(result.bundle);
-  else if (result.continuationAvailable) renderPublishedPlacementDecision(result);
-  else renderPublishedPlacementResult(result);
-});
 
 function renderPublishedPlacementSaving(bundle) {
   const root = publishedViewRoot();
@@ -3654,11 +3557,6 @@ async function abandonPublishedPlacement(bundle) {
 }
 
 async function maybeRenderPublishedPlacementResume(journey, generation) {
-  const pending = window.LootLinguaJourneyCloud?.readPendingLegacyPlacement?.(journey?.worldId || publishedContentState.route?.params?.worldId);
-  if (pending) {
-    if (generation === publishedContentState.generation) showPendingLegacyPlacement(pending);
-    return true;
-  }
   if (!journey || journey.placementStatus !== 'active') return false;
   try {
     const bundle = await getJourneyCloudApi().resumePlacement(journey.worldId);
@@ -3776,8 +3674,8 @@ function publishedErrorMessage(level, error) {
 }
 
 function renderPublishedError(level, error, retry) {
-  const unavailable = window.LootLinguaCloudBackoff?.classify?.(error).temporary;
-  if (!unavailable) console.error(`[published-content:${level}]`, error);
+  console.error(`[published-content:${level}]`, error);
+  console.trace('مكان استدعاء renderPublishedError');
 
 
   const root = publishedViewRoot();
@@ -3789,9 +3687,7 @@ function renderPublishedError(level, error, retry) {
     ? 'fa-solid fa-map-location-dot'
     : 'fa-solid fa-triangle-exclamation'));
   state.append(publishedElement('strong', '', notFound ? 'المحتوى غير موجود' : 'تعذر التحميل'));
-  state.append(publishedElement('p', '', unavailable
-    ? 'هذا الجزء غير متاح على الجهاز الآن. أعد المحاولة عند عودة الاتصال أو الخدمة.'
-    : publishedErrorMessage(level, error)));
+  state.append(publishedElement('p', '', publishedErrorMessage(level, error)));
   if (!notFound && typeof retry === 'function') {
     state.append(publishedButton(
       'إعادة المحاولة',
@@ -4318,10 +4214,6 @@ const GATE_QUIZ_MODE_CARDS = [
 
 let activePublishedGatePicker = null;
 
-function publishedLessonContext(world, rank, gate) {
-  return { worldId: world.worldId, rankId: rank.rankId, gateId: gate.gateId };
-}
-
 async function openPublishedGateQuizPicker(world, rank, gate, { gamesOnly = false } = {}) {
   if (!gamesOnly && isPublishedGateWordsLoading()) {
     showToast('استنى لحد ما يكتمل تحميل كلمات البوابة، وبعدها ابدأ الاختبار.', 'info', 4200);
@@ -4336,11 +4228,6 @@ async function openPublishedGateQuizPicker(world, rank, gate, { gamesOnly = fals
     window.__dictionaryNavigationGeneration === navigation &&
     (origin !== 'worlds' || isPublishedGateRoute(world.worldId, rank.rankId, gate.gateId));
   const currentProgress = () => publishedContentState.gateProgress || progress;
-  const lesson = publishedLessonContext(world, rank, gate);
-  if (!(await getJourneyCloudApi().getGateLessonAccess(lesson).catch(() => null))?.allowed) {
-    if (pickerCurrent()) showToast('أكمل تعلّم كلمات البوابة أولًا.', 'info');
-    return false;
-  }
   let words = [];
   let quizError = '';
   if (!gamesOnly) {
@@ -4482,7 +4369,6 @@ async function openPublishedGateQuizPicker(world, rank, gate, { gamesOnly = fals
   requestAnimationFrame(() => shell.classList.add('is-visible'));
   if (window.LootLinguaModalFocus) window.LootLinguaModalFocus.open(shell, { dialog: shell.querySelector('.published-gate-quiz-card'), onEscape: close });
   else shell.querySelector('.published-gate-quiz-mode')?.focus();
-  return true;
 }
 
 // Smart Journey notifications use this entry point instead of the general
@@ -4505,16 +4391,13 @@ window.openPublishedGatePractice = async function openPublishedGatePractice(worl
     }
     publishedContentState.gateProgress = progress;
     publishedContentState.gateProgressById.set(String(gateId), progress);
-    if (!(await journey.getGateLessonAccess({ worldId, rankId, gateId }, { progress })).allowed) {
-      await window.openPublishedGate(worldId, rankId, gateId);
-      return false;
-    }
     // Pass guided:true so the onboarding guard does not block this legitimate
     // gate-practice entry point (notification-triggered practice on the user's
     // active gate should always open during an active guided journey).
     const viewOpened = window.loadQuizView?.({ skipResume: true, guided: true });
     if (viewOpened === false) return false;
-    return await openPublishedGateQuizPicker(world, rank, gate) !== false;
+    await openPublishedGateQuizPicker(world, rank, gate);
+    return true;
   } catch (error) {
     showToast(publishedJourneyErrorText(error), 'danger', 4800);
     return false;
@@ -4674,8 +4557,8 @@ function makePublishedJourneyPanel(world, ranks, journey, activeJourney) {
           ? 'تابع من البوابة النشطة دون فقدان تقدمك.'
           : 'يمكنك جعل هذا العالم رحلتك النشطة مع بقاء تقدم العالم الآخر محفوظًا.')
         : (!window.auth?.currentUser
-          ? 'ابدأ كضيف وتعلّم كلمات أول بوابة.'
-          : 'ابدأ بأول بوابة وتعلّم كلماتها.')))
+          ? 'ابدأ كضيف، وأضف كلمات البوابة حتى تراجعها.'
+          : 'أضف كلمات البوابة إلى قاموسك، وبعدها ابدأ مراجعتها.')))
     )
   );
   panel.append(copy);
@@ -4718,29 +4601,19 @@ function makePublishedJourneyPanel(world, ranks, journey, activeJourney) {
       'fa-solid fa-forward-step'
     );
     beginning.disabled = !firstRank;
-    if (!beginning.disabled) beginning.dataset.guideStartWorld = '';
     choices.append(beginning);
     panel.append(choices);
   } else {
   const button = publishedButton(
     pending
       ? 'جارٍ تجهيز الرحلة'
-      : (startsAtFirstGate ? 'ابدأ من البداية' : 'تابع رحلتك'),
+      : (startsAtFirstGate ? 'ابدأ من البوابة الأولى' : 'تابع رحلتك'),
     'published-action-btn published-journey-btn published-journey-cta' + (startsAtFirstGate ? ' published-first-journey-start' : ''),
     () => startsAtFirstGate ? beginPublishedJourneyFromStart(world) : startOrResumePublishedJourney(world),
     pending ? 'fa-solid fa-circle-notch fa-spin' : 'fa-solid fa-route'
   );
   button.disabled = pending || (!existing && !firstRank);
-  if (startsAtFirstGate && !button.disabled) button.dataset.guideStartWorld = '';
   panel.append(button);
-  }
-  const placementLevel = firstRank?.cefrLevel;
-  if (startsAtFirstGate && placementLevel && publishedLevelState(placementLevel, journey) === 'available') {
-    const placement = publishedButton('اختبار المستوى', 'published-action-btn',
-      () => beginPublishedLevelPlacement(world, placementLevel), 'fa-solid fa-list-check');
-    placement.disabled = pending;
-    placement.dataset.initialPlacementLevel = placementLevel;
-    panel.append(placement);
   }
   if (!existing && !firstRank) {
     panel.append(publishedElement(
@@ -4820,8 +4693,6 @@ function makeActiveJourneyBanner(activeJourney, worlds, accountDestination) {
 }
 
 async function beginPublishedGateClear(world, rank, gate) {
-  const pending = window.LootLinguaJourneyCloud?.readPendingGateClear?.(world.worldId, rank.rankId, gate.gateId);
-  if (pending) { renderPublishedGateClearAssessment(world, rank, gate, pending); return; }
   if (publishedContentState.gateClearPending) return null;
   const generation = publishedContentState.generation;
   const navigation = window.__dictionaryNavigationGeneration;
@@ -4855,19 +4726,6 @@ function renderPublishedGateClearAssessment(world, rank, gate, bundle) {
   if (!root || !bundle?.attempt) return;
   if (bundle.result) {
     renderPublishedGateClearResult(world, rank, gate, bundle);
-    return;
-  }
-  publishedContentState.gateClearBundle = bundle;
-  if (bundle.pendingCloud && !bundle.question) {
-    setPublishedPlacementMode(true);
-    const state = publishedElement('section', 'published-placement-view published-gate-clear-view');
-    state.append(publishedElement('h2', '', 'إجابات اجتياز البوابة محفوظة'),
-      publishedElement('p', '', 'اجتياز البوابة بانتظار الاعتماد السحابي.'),
-      publishedButton('العودة للبوابة', 'published-action-btn', () => {
-        setPublishedPlacementMode(false);
-        window.openPublishedGate(world.worldId, rank.rankId, gate.gateId);
-      }));
-    root.replaceChildren(state);
     return;
   }
   const question = bundle.question;
@@ -4936,66 +4794,33 @@ function renderPublishedGateClearAssessment(world, rank, gate, bundle) {
 
 async function submitPublishedGateClearAnswer(world, rank, gate, bundle, selectedId) {
   if (publishedContentState.gateClearPending || publishedContentState.gateClearFeedback) return;
-  const owner = window.auth?.currentUser?.uid;
-  const generation = window.__dictionaryNavigationGeneration;
-  const current = () => owner === window.auth?.currentUser?.uid && generation === window.__dictionaryNavigationGeneration;
-  const cloud = getJourneyCloudApi();
-  const backoff = window.LootLinguaCloudBackoff;
-  function stage() {
-    const draft = cloud.stageGateClearAnswer(world.worldId, rank.rankId, gate.gateId, bundle, selectedId);
-    publishedContentState.gateClearPending = false;
-    publishedContentState.gateClearFeedback = null;
-    renderPublishedGateClearAssessment(world, rank, gate, draft);
-  }
-  if ((bundle.pendingCloud || backoff?.reason?.()) && cloud.stageGateClearAnswer) {
-    try { stage(); }
-    catch (_) { showToast('تعذّر حفظ هذه الإجابة على الجهاز. أعد المحاولة.', 'danger', 4800); }
-    return;
-  }
   const correct = String(selectedId) === String(bundle.question?.correctContentWordId);
   publishedContentState.gateClearPending = true;
   publishedContentState.gateClearFeedback = { selectedId: String(selectedId), correct };
   renderPublishedGateClearAssessment(world, rank, gate, bundle);
   try {
-    const request = cloud.answerGateClearQuestion(
+    const request = getJourneyCloudApi().answerGateClearQuestion(
       world.worldId,
       rank.rankId,
       gate.gateId,
       bundle.attempt.attemptId,
-      selectedId, { expectedIndex: Number(bundle.attempt.currentQuestionIndex) }
+      selectedId
     );
     const [next] = await Promise.all([
       request,
       new Promise((resolve) => setTimeout(resolve, 420)),
     ]);
-    if (!current()) return;
     publishedContentState.gateClearPending = false;
     publishedContentState.gateClearFeedback = null;
     publishedContentState.gateClearBundle = next;
     renderPublishedGateClearAssessment(world, rank, gate, next);
   } catch (error) {
-    if (!current()) return;
     publishedContentState.gateClearPending = false;
     publishedContentState.gateClearFeedback = null;
-    if (backoff?.classify?.(error).temporary && cloud.stageGateClearAnswer) {
-      backoff.pause(error);
-      try { stage(); return; }
-      catch (_) { showToast('تعذّر حفظ هذه الإجابة على الجهاز. أعد المحاولة.', 'danger', 4800); }
-    }
     showToast(publishedJourneyErrorText(error), 'danger', 5200);
     renderPublishedGateClearAssessment(world, rank, gate, bundle);
   }
 }
-
-window.addEventListener('lootlingua:gate-clear-synchronized', event => {
-  const { owner, bundle, world, rank, gate } = event.detail || {};
-  const current = publishedContentState;
-  if (owner !== window.auth?.currentUser?.uid || !current.gateClearBundle?.pendingCloud ||
-      current.world?.worldId !== world || current.rank?.rankId !== rank || current.gate?.gateId !== gate ||
-      current.gateClearBundle.attempt?.attemptId !== bundle?.attempt?.attemptId || !document.querySelector('.published-gate-clear-view')) return;
-  current.gateClearBundle = bundle;
-  renderPublishedGateClearAssessment(current.world, current.rank, current.gate, bundle);
-});
 
 function renderPublishedGateClearResult(world, rank, gate, bundle) {
   const root = publishedViewRoot();
@@ -5231,9 +5056,8 @@ function makePublishedGateJourneyPanel(world, rank, gate) {
     'section',
     `published-gate-journey published-gate-journey-${state} published-gate-state-card`
   );
-  const isRenderedGate = () => publishedContentState.tab === 'published' &&
+  const isCurrentGate = () => currentView === 'worlds' && publishedContentState.tab === 'published' &&
     isPublishedGateRoute(world.worldId, rank.rankId, gate.gateId);
-  const isCurrentGate = () => currentView === 'worlds' && isRenderedGate();
   const clearedWithoutLoad = Boolean(
     progress?.status === 'cleared' &&
     progress?.clearedBy === 'level-placement' &&
@@ -5255,26 +5079,6 @@ function makePublishedGateJourneyPanel(world, rank, gate) {
     (String(activeJourney.activeGateId) !== String(gate.gateId) || String(activeJourney.activeRankId || rank.rankId) !== String(rank.rankId));
   const entryAction = needsPlacementChoice ? 'choose-start' : (!journey || !activeForWorld ? 'start' : 'load');
   const missionAction = hasNextGate ? 'next' : (cleared && worldComplete ? 'explore' : entryAction);
-  const lessonContext = publishedLessonContext(world, rank, gate);
-  const lesson = window.LootLinguaGateLessonView;
-  const lessonStatus = lesson?.status(lessonContext);
-  if (lesson && state !== 'locked' && canRevealPublishedGateWords(state, journey) && !needsPlacementChoice && !lessonStatus.allowed) {
-    const actions = publishedElement('div', 'published-journey-actions');
-    const existingLesson = Boolean(lessonStatus.state);
-    const hasAttempt = Boolean(progress?.activeClearAttemptId);
-    const button = publishedButton(hasAttempt ? 'استأنف اختبار الاجتياز' :
-      existingLesson ? 'أكمل تعلّم كلماتك' : 'تعلّم كلمات البوابة',
-      'published-action-btn published-journey-cta',
-      async () => {
-        if (hasAttempt) return beginPublishedGateClear(world, rank, gate);
-        if (!window.auth?.currentUser || !activeForWorld) return startOrResumePublishedJourney(world);
-        return openPublishedLesson(world, rank, gate, progress, isCurrentGate);
-      }, 'fa-solid fa-book-open-reader');
-    if (activeForWorld && !existingLesson && !hasAttempt) button.dataset.guideLearnGate = '';
-    actions.append(button);
-    panel.append(actions);
-    return panel;
-  }
   const presentation = publishedJourneyPresentation(state);
   const stateIcon = publishedElement('span', `published-gate-state-icon is-${state}`);
   stateIcon.append(publishedIcon(presentation.icon));
@@ -5338,11 +5142,16 @@ function makePublishedGateJourneyPanel(world, rank, gate) {
       const time = publishedElement('time', '', localTime);
       time.dateTime = next.toISOString();
       const dateRow = publishedElement('span', 'published-gate-review-time');
-      if (state === 'learning' && review.kind === 'waiting') dateRow.dataset.onboardingGateReview = 'waiting';
       dateRow.append(review.kind === 'due' ? 'أقرب موعد للكلمات المنتظرة' : 'موعد المراجعة التالية', time);
       readinessCopy.append(dateRow);
     }
 
+    if (review && isCurrentGate()) {
+      if (review.kind !== 'practice') readinessCopy.dataset.onboardingGateReview = review.kind;
+      if (readinessCopy.dataset.onboardingGateReview) queueMicrotask(() => {
+        if (readinessCopy.isConnected) window.dispatchEvent(new CustomEvent('lootlingua:gate-guide-state'));
+      });
+    }
     readiness.append(heading);
     if (review) {
       const facts = publishedElement('dl', 'published-gate-review-facts');
@@ -5466,7 +5275,7 @@ function makePublishedGateJourneyPanel(world, rank, gate) {
     actions.append(load);
   } else if (state === 'learning') {
     hasReviewPicker = true;
-    const reviewButton = publishedButton(
+    actions.append(publishedButton(
       review.kind === 'due' ? 'ابدأ المراجعة الرسمية'
         : (review.kind === 'waiting' ? 'تدرّب على كلمات البوابة' : 'راجع كلمات البوابة'),
       (review.kind === 'due' ? primaryClass : 'published-action-btn published-journey-btn') +
@@ -5479,14 +5288,7 @@ function makePublishedGateJourneyPanel(world, rank, gate) {
         void openPublishedGateQuizPicker(world, rank, gate);
       },
       'fa-solid fa-crosshairs'
-    );
-    if (review.kind === 'due' && !retryable && !pending && isRenderedGate()) {
-      reviewButton.dataset.onboardingGateReview = 'due';
-      queueMicrotask(() => {
-        if (reviewButton.isConnected) window.dispatchEvent(new CustomEvent('lootlingua:gate-guide-state'));
-      });
-    }
-    actions.append(reviewButton);
+    ));
     if (publishedContentState.newGateWords.length) {
       const sync = publishedButton(
         pending ? 'جارٍ مزامنة الكلمات' : 'مزامنة الكلمات الجديدة',
@@ -5658,7 +5460,7 @@ function renderPublishedWorlds(items, activeJourney, accountDestination) {
   window.LootLinguaGuidedFirstJourney?.applyRoute?.({ type: 'worlds', root });
 }
 
-function makePublishedLevelSection(world, cefrLevel, ranks, journey, activeJourney, initialPlacementLevel) {
+function makePublishedLevelSection(world, cefrLevel, ranks, journey, activeJourney) {
   const schema = window.LootLinguaContentSchema;
   const meta = schema.CEFR_LEVEL_META[cefrLevel];
   const state = publishedLevelState(cefrLevel, journey);
@@ -5709,7 +5511,7 @@ function makePublishedLevelSection(world, cefrLevel, ranks, journey, activeJourn
     button.disabled = state === 'locked' || state === 'passed' ||
       publishedContentState.levelPlacementPending;
     if (['available', 'in-progress', 'new-content'].includes(state)) button.dataset.guidePlacementLevel = cefrLevel;
-    if (state !== 'available' || cefrLevel !== initialPlacementLevel) summary.append(button);
+    summary.append(button);
     const history = overview?.history;
     const pendingWordDecision = history?.resultApplied === true &&
       history?.status === 'completed' &&
@@ -5783,7 +5585,6 @@ function renderPublishedRanks(world, ranks, journey, activeJourney) {
   });
   const journeyPanel = makePublishedJourneyPanel(world, ranks, journey, activeJourney);
   section.append(journeyPanel);
-  const initialPlacementLevel = journeyPanel.querySelector('[data-initial-placement-level]')?.dataset.initialPlacementLevel;
   const rewardGoal = window.LootLinguaMotivation?.makeGoal?.(world.worldId, null, { gateCount: world.gateCount, complete: journey?.contentJourneyStatus === 'completed-current-content' });
   if (rewardGoal) section.append(rewardGoal);
   if (!ranks.length) {
@@ -5793,9 +5594,24 @@ function renderPublishedRanks(world, ranks, journey, activeJourney) {
     window.LootLinguaContentSchema.CEFR_LEVELS.forEach((level) => {
       const levelRanks = groups.get(level) || [];
       if (levelRanks.length) {
-        section.append(makePublishedLevelSection(world, level, levelRanks, journey, activeJourney, initialPlacementLevel));
+        section.append(makePublishedLevelSection(world, level, levelRanks, journey, activeJourney));
       }
     });
+  }
+  const startButton = journeyPanel.querySelector('.published-first-journey-start:not([disabled])');
+  const levelTest = section.querySelector('.published-level-test-btn[data-guide-placement-level]:not([disabled])');
+  if (startButton && levelTest) {
+    const actions = publishedElement('div', 'published-journey-actions');
+    startButton.replaceWith(actions);
+    actions.append(startButton, publishedButton(
+      'اختبر مستواك (اختياري)',
+      'published-action-btn',
+      () => {
+        levelTest.scrollIntoView({ block: 'center' });
+        levelTest.focus({ preventScroll: true });
+      },
+      'fa-solid fa-location-crosshairs'
+    ));
   }
   content.append(section);
   root.replaceChildren(content);
@@ -6419,12 +6235,10 @@ async function loadPublishedWorlds(options) {
     publishedContentState.activeJourneyDestination = accountDestination;
     publishedContentState.worlds = items;
     renderPublishedWorlds(items, activeJourney, accountDestination);
-    return true;
   } catch (error) {
     if (generation !== publishedContentState.generation) return;
     logPublishedContentError('worlds', error);
     renderPublishedError('worlds', error, () => loadPublishedWorlds({ force: true }));
-    return false;
   } finally {
     if (generation === publishedContentState.generation) publishedContentState.loading = false;
   }
@@ -6461,10 +6275,9 @@ window.loadWorldsView = function() {
   prepareWorldsShell();
   setPublishedTabState('published');
   setPublishedTabsVisible(true);
-  const loaded = loadPublishedWorlds();
+  loadPublishedWorlds();
   restoreViewScroll('worlds');
   setAppViewRoute('worlds');
-  return loaded;
 };
 
 async function loadPublishedRouteData(route, options) {
@@ -6492,6 +6305,7 @@ async function loadPublishedRouteData(route, options) {
         : 'جارٍ تحميل كلمات البوابة...'
   );
   try {
+    if (level === 'words' && await window.LootLinguaDictionaryPages?.requireComplete() === false) throw new Error('Dictionary data is unavailable.');
     if (generation !== publishedContentState.generation) return;
     const api = getPublishedContentApi();
     if (key === 'not-found') {
@@ -6633,8 +6447,6 @@ async function loadPublishedRouteData(route, options) {
       journeyContext.journey,
       gateProgress
     );
-    await window.LootLinguaGateLessonView?.inspect(publishedLessonContext(world, rank, gate), gateProgress);
-    if (generation !== publishedContentState.generation) return;
     let gateLoadResume = null;
     if (
       window.auth?.currentUser &&
@@ -6777,41 +6589,8 @@ window.openPublishedGate = function(worldId, rankId, gateId) {
     },
   };
   setPublishedContentRoute(route.key, route.params);
-  return window.loadPublishedContentRoute(route);
+  window.loadPublishedContentRoute(route);
 };
-
-function openPublishedLesson(world, rank, gate, progress, isCurrentGate) {
-  return window.LootLinguaGateLessonView?.open({
-    context: publishedLessonContext(world, rank, gate), title: gate.title || 'البوابة', world: world.title || 'العالم', progress,
-    prepare: !progress?.loadedAt ? () => runPublishedGateLoad(false) : null,
-    onClose: () => { if (isCurrentGate()) rerenderPublishedRoute(); },
-  });
-}
-
-window.resumePublishedGateLesson = async function({ worldId, rankId, gateId }, expectedUid) {
-  if (!expectedUid || window.auth?.currentUser?.uid !== expectedUid) return false;
-  await window.openPublishedGate(worldId, rankId, gateId);
-  const current = () => window.auth?.currentUser?.uid === expectedUid && isPublishedGateRoute(worldId, rankId, gateId);
-  if (!current()) return false;
-  const { world, rank, gate, gateProgress, activeJourney } = publishedContentState;
-  if (!world || !rank || !gate || activeJourney?.worldId !== worldId || activeJourney?.activeRankId !== rankId ||
-      activeJourney?.activeGateId !== gateId || gateProgress?.activeClearAttemptId ||
-      window.LootLinguaGateLessonView?.status({ worldId, rankId, gateId }).allowed) return false;
-  return openPublishedLesson(world, rank, gate, gateProgress, current);
-};
-
-window.resumePublishedLearning = async function(worldId) {
-  await window.loadWorldsView();
-  return openPublishedJourneyDestination(worldId, { resumePausedLevelPlacement: true });
-};
-
-window.addEventListener('lootlingua:gate-lesson-changed', async ({ detail }) => {
-  if (detail.uid !== window.auth?.currentUser?.uid || !isPublishedGateRoute(detail.worldId, detail.rankId, detail.gateId)) return;
-  await window.LootLinguaGateLessonView?.inspect(detail, publishedContentState.gateProgress);
-  if (detail.uid === window.auth?.currentUser?.uid && isPublishedGateRoute(detail.worldId, detail.rankId, detail.gateId)) {
-    rerenderPublishedRoute();
-  }
-});
 
 window.addEventListener('lootlingua:auth-state', () => {
   clearPublishedJourneyViewState({ clearError: true });
@@ -6982,8 +6761,7 @@ window.saveCustomWorldFromModal = async function() {
   const signedIn = Boolean(uid);
   let cloudSaved = !signedIn;
   let cloudError = '';
-  const backoff = window.LootLinguaCloudBackoff;
-  const offlineAtSave = signedIn && Boolean(backoff?.reason?.() || navigator.onLine === false || existing?.syncStatus === 'pending');
+  const offlineAtSave = signedIn && navigator.onLine === false;
   if (saveBtn) saveBtn.disabled = true;
   if (signedIn) {
     console.info('[LootLingua customWorlds] save requested', {
@@ -6992,18 +6770,9 @@ window.saveCustomWorldFromModal = async function() {
       path: `users/${uid}/customWorlds/${next.id}`,
       mode: existing ? 'edit' : 'create',
     });
-    if (!offlineAtSave) {
-      try { cloudSaved = await window.saveCustomWorldToCloud?.(next, { propagate: true }); }
-      catch (error) {
-        if (!backoff?.classify?.(error).temporary) {
-          if (saveBtn) saveBtn.disabled = false;
-          showToast('تعذّر حفظ العالم في الحساب. تحقق من الصلاحية أو البيانات وأعد المحاولة.', 'danger', 5200);
-          return;
-        }
-        backoff.pause(error);
-      }
-    }
-    if (window.auth?.currentUser?.uid !== uid) { if (saveBtn) saveBtn.disabled = false; return; }
+    cloudSaved = window.saveCustomWorldToCloud
+      ? await window.saveCustomWorldToCloud(next)
+      : false;
     if (cloudSaved === true && !offlineAtSave) {
       clearPendingCustomWorld(next.id, uid);
       delete next.syncStatus;
@@ -7012,15 +6781,7 @@ window.saveCustomWorldFromModal = async function() {
       cloudError = offlineAtSave ? 'offline-pending-server-confirmation' : (window.__lastCustomWorldSaveError || 'cloud-save-failed');
       next.syncStatus = 'pending';
       next.lastSyncError = cloudError;
-      next.syncBase = existing?.syncStatus === 'pending' ? existing.syncBase : existing
-        ? { name: existing.name, description: existing.description, emoji: existing.emoji } : null;
-      try { upsertPendingCustomWorld(next, cloudError, uid); }
-      catch (error) {
-        if (saveBtn) saveBtn.disabled = false;
-        showToast('تعذّر حفظ العالم على الجهاز. أعد المحاولة بعد التحقق من مساحة التخزين.', 'danger', 5200);
-        return;
-      }
-      scheduleCustomWorldSync();
+      upsertPendingCustomWorld(next, cloudError, uid);
     }
   }
   if (existing) {
@@ -7047,7 +6808,9 @@ window.saveCustomWorldFromModal = async function() {
     return;
   }
   if (isCustomWorldView() && String(activeCustomWorldId) === String(next.id)) updateCustomWorldHeader();
-  if (!signedIn || cloudSaved === true) {
+  if (signedIn && (cloudSaved !== true || offlineAtSave)) {
+    showToast('تم حفظ العالم على هذا الجهاز، لكن تعذرت مزامنته مع السحابة. سنحتفظ به حتى تنجح المزامنة.', 'warning', 6200);
+  } else {
     showToast(existing ? 'تم تعديل العالم' : 'تم إنشاء العالم', 'success');
   }
 };
@@ -7083,9 +6846,7 @@ window.loadCustomWorld = function(worldId) {
   viewBackTarget = 'worlds';
   currentFilter = 'all';
   loadDictionarySortPrefs();
-  const privateRows = readCustomWorldWordsFromStorage(activeCustomWorldId);
-  const owner = window.auth?.currentUser?.uid;
-  window.words = applyStoredWordOrder(window.LootLinguaDictionarySync?.project(privateRows, owner, activeCustomWorldId, true) || privateRows);
+  window.words = applyStoredWordOrder(readCustomWorldWordsFromStorage(activeCustomWorldId));
   if (dictionarySortMode !== 'auto') window.words = sortDictionaryWords(window.words);
   renderLimit = 20;
   setTreasureMode(false);
@@ -7317,7 +7078,7 @@ async function saveWordsToTarget(targetId, wordsToAdd, options = {}) {
       const realId = await window.saveCustomWorldWordToCloud(targetId, {
         ...word,
         operationId: options.operationId,
-      }, { propagate: true });
+      });
       if (!realId) throw new Error('target-world-upload-failed');
       word.id = realId;
     }));
@@ -7363,38 +7124,13 @@ function showSkippedDuplicateWordsNotice(skipped, targetId = 'personal', operati
 let worldManageOperationPromise = null;
 
 window.applyWorldManageToTarget = async function(targetId, action = pendingWorldManageAction) {
+  if (await window.LootLinguaDictionaryPages?.requireComplete() === false) return false;
   if (worldManageOperationPromise) return worldManageOperationPromise;
   const selected = getSelectedWordsForWorldManage();
   if (!selected.length) return Promise.resolve(false);
   const mode = action === 'copy' ? 'copy' : 'move';
   const sourceCustomWorldId = isCustomWorldView() ? String(activeCustomWorldId) : '';
   const operationId = getWorldManageOperationId(targetId, mode, selected);
-  const sync = window.LootLinguaDictionarySync;
-  const defer = () => {
-    const target = targetId === 'personal' ? '' : String(targetId);
-    try {
-      for (const word of selected) sync.transfer(sourceCustomWorldId, target, {
-        ...word,
-        personalDictionaryState: target === '' ? 'active' : !sourceCustomWorldId && mode === 'move'
-          ? 'moved-to-private-world' : window.LootLinguaWordLifecycle?.getPersonalDictionaryState?.(word) || 'active',
-      }, mode === 'move', operationId);
-    } catch (error) {
-      showToast('تعذّر حفظ كل عمليات النقل على الجهاز. راجع حالة المزامنة.', 'danger', 5200);
-      return false;
-    }
-    hideModal('worldManageModal');
-    hideModal('worldManageChoiceModal');
-    window.exitSelectionMode({ renderView: false });
-    if (isEditableDictionaryView()) render();
-    return true;
-  };
-  const owner = window.auth?.currentUser?.uid;
-  const currentOwner = () => owner && owner === window.auth?.currentUser?.uid;
-  if (owner && sync?.unavailable()) return defer();
-  if (await window.LootLinguaDictionaryPages?.requireComplete() === false) {
-    return currentOwner() && sync?.unavailable() ? defer() : false;
-  }
-  if (owner && !currentOwner()) return false;
   const operationScope = `world-manage:${operationId}`;
   const wrap = document.getElementById('worldManageTargets');
   const buttons = [...document.querySelectorAll('#worldManageTargets .world-manage-target')];
@@ -7502,10 +7238,6 @@ window.applyWorldManageToTarget = async function(targetId, action = pendingWorld
       trace?.stage('ui-complete');
       return true;
     } catch (err) {
-      if (currentOwner() && sync?.temporary(err)) {
-        operationUi?.clear();
-        return defer();
-      }
       failed = true;
     console.warn('worldManage:', err);
       operationUi?.fail(
@@ -7560,22 +7292,13 @@ window.returnPrivateWordToPersonalDictionary = function(wordId, event) {
       loadingMessage: 'جارٍ إعادة الكلمة إلى قاموسك...',
       longWaitMessage: 'يستغرق الحفظ وقتًا أطول من المعتاد.',
     });
-    const owner = window.auth?.currentUser?.uid;
-    const sync = window.LootLinguaDictionarySync;
-    const defer = () => {
-      sync.restorePersonal(worldId, word, scope);
-      ui?.clear();
-      return true;
-    };
     try {
-      if (owner && sync && (sync.unavailable() || String(word.id).startsWith('pending-word-'))) return defer();
-      if (owner && window.saveCustomWorldWordToCloud) {
+      if (window.auth?.currentUser && window.saveCustomWorldWordToCloud) {
         const saved = await window.saveCustomWorldWordToCloud(worldId, {
           ...word,
           personalDictionaryState: 'active',
           operationId: scope,
-        }, { propagate: true, restoreHidden: true });
-        if (window.auth?.currentUser?.uid !== owner) return false;
+        });
         if (!saved) throw new Error('return-personal-save-failed');
       }
       const personal = readWordsFromStorage('normal');
@@ -7594,9 +7317,6 @@ window.returnPrivateWordToPersonalDictionary = function(wordId, event) {
       showToast('عادت الكلمة إلى قاموسك الشخصي وبقيت في هذا العالم.', 'success', 4200);
       return true;
     } catch (error) {
-      if (owner && owner === window.auth?.currentUser?.uid && sync?.temporary(error)) {
-        try { return defer(); } catch (_) {}
-      }
       ui?.fail('تعذر إعادة الكلمة الآن.', () => window.returnPrivateWordToPersonalDictionary(wordId));
       showToast('تعذر إعادة الكلمة إلى القاموس الشخصي.', 'danger', 4200);
       return false;
@@ -7617,33 +7337,18 @@ window.confirmDeleteCustomWorld = async function(action) {
   const worldId = pendingDeleteWorldId;
   if (!worldId) return;
   const uid = window.auth?.currentUser?.uid;
-  const generation = Number(window.__lootlinguaAuthGeneration) || 0;
-  const current = () => uid === window.auth?.currentUser?.uid && generation === (Number(window.__lootlinguaAuthGeneration) || 0);
-  const worldWords = window.isActiveCustomWorld?.(worldId)
-    ? [...window.words]
-    : readCustomWorldWordsFromStorage(worldId, uid);
-  const candidate = customWorlds.find(world => String(world.id) === String(worldId));
-  const defer = () => {
-    if (!uid || !current() || !queueCustomWorldRemoval(candidate, worldWords.map(word => word.id), action)) return false;
-    customWorlds = customWorlds.filter(world => String(world.id) !== String(worldId));
-    hideModal('deleteWorldModal');
-    pendingDeleteWorldId = null;
-    renderCustomWorldCards();
-    if (window.isActiveCustomWorld?.(worldId)) loadWorldsView();
-    return true;
-  };
   try {
-    if (uid && window.LootLinguaCloudBackoff?.reason?.() && defer()) return;
+    const worldWords = window.isActiveCustomWorld?.(worldId)
+      ? [...window.words]
+      : readCustomWorldWordsFromStorage(worldId, uid);
     let skippedDuplicates = [];
     if (action === 'move' && worldWords.length) {
       const { movable, skipped } = splitWordsByExistingInTarget('personal', worldWords);
       skippedDuplicates = skipped;
       if (movable.length) await saveWordsToTarget('personal', movable.map(makeCopiedWord));
     }
-    if (!current()) return;
-    if (uid && window.deleteCustomWorldFromCloud) {
-      const deleted = await window.deleteCustomWorldFromCloud(worldId, { action, propagate: true });
-      if (!current()) return;
+    if (window.auth?.currentUser && window.deleteCustomWorldFromCloud) {
+      const deleted = await window.deleteCustomWorldFromCloud(worldId, { action });
       if (!deleted) throw new Error('delete-world-cloud-failed');
     }
     customWorlds = customWorlds.filter(world => String(world.id) !== String(worldId));
@@ -7657,10 +7362,6 @@ window.confirmDeleteCustomWorld = async function(action) {
     if (skippedDuplicates.length) showSkippedDuplicateWordsNotice(skippedDuplicates, 'personal');
     else showToast(action === 'move' ? 'تم نقل كل الكلمات وحذف العالم' : 'تم حذف العالم', 'success');
   } catch (err) {
-    if (!current()) return;
-    if (window.LootLinguaCloudBackoff?.classify(err).temporary) {
-      try { if (defer()) return; } catch (storageError) { console.warn('deleteCustomWorld local:', storageError?.code); }
-    }
     console.warn('deleteCustomWorld:', err);
     showToast('ما قدرنا نحذف العالم سحابياً الآن. لم يتم حذف بياناته.', 'danger', 5200);
   }
@@ -7728,6 +7429,7 @@ window.loadTreasureView = function() {
 
 // ── Starred Words View ──
 window.loadStarredView = async function() {
+  if (await window.LootLinguaDictionaryPages?.requireComplete() === false) return;
   window.saveActiveAddFormDraft?.();
   cleanupQuizSessionIfActive();
   if (window.LootLinguaGuidedFirstJourney?.shouldAllowSurface?.('starred') === false) return;
@@ -7736,24 +7438,13 @@ window.loadStarredView = async function() {
     refreshFeatureUnlockUI();
     return;
   }
-  const uid = window.auth?.currentUser?.uid;
-  const navigation = window.__dictionaryNavigationGeneration;
-  let learned;
-  if (uid && window.loadStarredPersonalWords) {
-    try { learned = await window.loadStarredPersonalWords(); }
-    catch (_) { showToast('تعذّر تحميل الكلمات المميزة من حسابك.', 'warning', 4500); return; }
-    if (uid !== window.auth?.currentUser?.uid || navigation !== window.__dictionaryNavigationGeneration) return;
-  }
   if (currentView === 'personal' || currentView === 'worlds') animateWorldsRoute('next');
   beginViewSwitch();
   saveCurrentViewScroll();
   closeSidebarIfOpen();
   if (window.stopCustomWorldWordsCloudListener) window.stopCustomWorldWordsCloudListener();
   activeCustomWorldId = null;
-  let base = learned || readWordsFromStorage('normal', uid);
-  window.__lootlinguaStarredViewSource = { owner: uid, words: new Map(base.filter(word => word.starred).map(word => [String(word.id), word])) };
-  base = window.LootLinguaDictionarySync?.project(base, uid, '') || base;
-  window.words = applyStoredWordOrder(base);
+  window.words = applyStoredWordOrder(readWordsFromStorage('normal', window.auth?.currentUser?.uid));
   currentView = 'starred';
   viewBackTarget = 'worlds';
 
@@ -7875,17 +7566,12 @@ window.loadQuizView = function(options = {}) {
   document.getElementById('quizView').style.display = 'block';
   showQuizModes({ guideOrigin: options.guided ? 'journey' : 'general' });
   if (options?.skipResume !== true) {
-    const owner = window.auth?.currentUser?.uid;
-    const generation = window.__dictionaryNavigationGeneration;
-    const isCurrent = () => currentView === 'quiz' && owner === window.auth?.currentUser?.uid &&
-      generation === window.__dictionaryNavigationGeneration;
-    loadStoredActiveQuizSession().then(async (session) => {
-      if (!isCurrent()) return;
+    loadStoredActiveQuizSession().then((session) => {
+      if (currentView !== 'quiz') return;
       if (!isResumableQuizSession(session)) {
         if (session) clearActiveQuizSessionStorage();
         return;
       }
-      if (!await canOpenGateQuiz(session, true) || !isCurrent()) return;
       window.__pendingQuizResumeSession = session;
       showQuizResumePrompt();
     });

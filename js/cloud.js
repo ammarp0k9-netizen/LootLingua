@@ -10,14 +10,14 @@
   import {
     getFirestore, connectFirestoreEmulator, collection, addDoc, query,
     orderBy, deleteDoc, doc, updateDoc, onSnapshot, serverTimestamp,
-    getDoc, setDoc, getDocs, getDocFromServer, getDocsFromServer, runTransaction, writeBatch,
+    getDoc, setDoc, getDocs, runTransaction, writeBatch,
     limit, startAfter, documentId, where, getCountFromServer
   } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
   import { publicLandingPath, runLogoutSequence } from './logout-flow.js?v=20261106-session-1';
   import { mountAppAuth } from './app-auth-ui.js?v=saved-guest-1';
   import { createGuestJourneyAuth, isPermanentAccount } from './guest-journey-auth.js?v=saved-guest-1';
   import { firebaseDemoConfig, firebaseEmulatorSelected } from './firebase-emulator-mode.js';
-  import { createSavedGuestFlow, useGoogleRedirect } from './saved-guest-flow.js?v=streak-days-1';
+  import { createSavedGuestFlow, useGoogleRedirect } from './saved-guest-flow.js?v=full-merge-1';
 
   const firebaseConfig = {
     apiKey:            "AIzaSyDQB5N4wxJw69-tb8suI2T2SfEfCpwFA2c",
@@ -335,19 +335,11 @@
     const reference = collection(db, 'users', listenerUid, 'words');
     let lastRows = null;
     const queryMode = ['newest', 'oldest'].includes(requestedMode) ? requestedMode : 'auto';
-    const backoff = window.LootLinguaCloudBackoff;
-    const backupKey = 'lootlingua:dictionary-preview:v1:' + encodeURIComponent(listenerUid) + ':' + queryMode;
-    let recoveryTimer;
-    let backupTimer;
     const chronological = queryMode !== 'auto', direction = queryMode === 'oldest' ? 'asc' : 'desc';
     const dateBounds = [
       [where('createdAt', '>=', ''), where('createdAt', '<=', '\uf8ff')],
       [where('createdAt', '>=', new Date(0)), where('createdAt', '<=', new Date('9999-12-31T23:59:59Z'))],
     ];
-    const pageSize = 80;
-    const headConstraints = chronological
-      ? dateBounds.map(bounds => [...bounds, orderBy('createdAt', direction), limit(pageSize)])
-      : [[orderBy('order', 'asc'), limit(pageSize)]];
     const headPages = new Map(), dateStreams = [], dateSeen = new Set();
     const stamp = item => { const value = item.data().createdAt; return value?.toMillis?.() ?? (Date.parse(value || '') || 0); };
     const dated = item => typeof item.createdAt === 'string' || typeof item.createdAt?.toMillis === 'function' || item.createdAt instanceof Date;
@@ -361,30 +353,9 @@
       window.SmartLoadingOverlay?.onUserDataLoaded?.();
       window.markInitialFeatureLoadPartDone?.('words');
     };
-    function restoreOfflineDictionary() {
-      const complete = window.readPersonalDictionaryBackup?.(listenerUid);
-      if (complete) { store.restoreBackup(complete); return; }
-      let saved = null;
-      try {
-        saved = JSON.parse(localStorage.getItem(backupKey) || 'null');
-      } catch (_) {}
-      store.restoreBackup(Array.isArray(saved) ? saved : [], { complete: false });
-    }
-
-    function scheduleRecovery(delay = 10000) {
-      clearTimeout(recoveryTimer);
-      if (window.navigator?.onLine === false) return;
-      recoveryTimer = setTimeout(() => {
-        if (!current()) return;
-        if (backoff?.remaining()) { scheduleRecovery(); return; }
-        wordsUnsubscribe?.();
-        loadWordsFromCloud(user, queryMode);
-      }, Math.max(delay, backoff?.remaining() || 0));
-    }
-    const recoverOnline = () => { if (store.state().offline || store.state().error) scheduleRecovery(100); };
     const store = window.LootLinguaDictionaryPages.activate({
       ownerId: listenerUid,
-      pageSize,
+      pageSize: 80,
       queryMode,
       async fetchPage(cursor, size, counts) {
         if (!current()) throw Object.assign(new Error('Dictionary owner changed.'), { code: 'dictionary/stale' });
@@ -392,18 +363,8 @@
         const phase = cursor?.phase || 'ordered';
         if (chronological && phase !== 'legacy') {
           if (!dateStreams.length) {
-            let pages;
-            if (headPages.size === headConstraints.length) {
-              pages = headConstraints.map((_, index) => headPages.get(index));
-            } else if (useInitialHead) {
-              useInitialHead = false;
-              ({ pages } = await initialHead);
-            } else {
-              pages = await Promise.all(headConstraints.map(constraints => getDocs(query(reference, ...constraints))));
-            }
-            if (!current()) throw Object.assign(new Error('Dictionary owner changed.'), { code: 'dictionary/stale' });
-            if (pages.some(page => page.metadata.fromCache)) throw Object.assign(new Error('Dictionary offline.'), { code: 'dictionary/offline' });
-            pages.forEach((page, type) => dateStreams.push({ type, buffer: [...page.docs], last: page.docs.at(-1), done: page.size < size }));
+            const heads = headPages.size === dateBounds.length ? { pages: dateBounds.map((_, index) => headPages.get(index)) } : await initialHead;
+            heads.pages.forEach((page, type) => dateStreams.push({ type, buffer: [...page.docs], last: page.docs.at(-1), done: page.size < size }));
           }
           const working = dateStreams.map(stream => ({ ...stream, buffer: [...stream.buffer] }));
           const seen = new Set(dateSeen);
@@ -465,29 +426,12 @@
         if (!current()) return;
         if (rows !== lastRows && !window.__suppressCloudWordsSnapshot) {
           lastRows = rows;
-          window.applyCloudWordsFromSnapshot?.(rows, { paged: true, fromOfflineCache: state.offline });
-          if (!state.loading && (rows.length || state.complete) && !state.offline && !state.error) {
-            clearTimeout(backupTimer);
-            backupTimer = setTimeout(() => {
-              if (!current()) return;
-              try { localStorage.setItem(backupKey, JSON.stringify(rows.slice(0, 160))); }
-              catch (_) { /* This is a read cache, not a save acknowledgement. */ }
-            }, 600);
-          }
+          window.applyCloudWordsFromSnapshot?.(rows, { paged: true });
         }
         window.dispatchEvent(new CustomEvent('lootlingua:dictionary-page-state', { detail: state }));
         if (!state.loading && (state.loaded || state.complete || state.error)) finishInitial();
       },
     });
-    if (backoff?.reason?.()) {
-      restoreOfflineDictionary(); finishInitial(); scheduleRecovery();
-      window.addEventListener?.('online', recoverOnline);
-      wordsUnsubscribe = () => {
-        clearTimeout(recoveryTimer); clearTimeout(backupTimer); store.dispose();
-        window.removeEventListener?.('online', recoverOnline);
-      };
-      return;
-    }
     window.watchPersonalDictionaryRows = function(ids = []) {
       if (!current()) return;
       const wanted = [...new Set(ids.map(String))].filter(id => !headIds.has(id)).sort();
@@ -522,8 +466,9 @@
       do { await store.next(); } while (!store.words().length && !store.state().complete);
     })().catch(error => {
       console.warn('loadWordsFromCloud:', error.code || error.message);
-      if (current() && (error.code === 'dictionary/offline' || backoff?.classify?.(error).temporary)) {
-        restoreOfflineDictionary();
+      if (current() && error.code === 'dictionary/offline') {
+        const backup = window.readPersonalDictionaryBackup?.(listenerUid);
+        if (backup) store.restoreBackup(backup);
       }
       finishInitial();
     });
@@ -531,6 +476,7 @@
     // entire dictionary, and only merges into the page cache for this owner.
     let firstHead = true;
     const initialWaitTimer = setTimeout(() => rejectHead(Object.assign(new Error('Dictionary connection timed out.'), { code: 'dictionary/offline' })), 10000);
+    const headConstraints = chronological ? dateBounds.map(bounds => [...bounds, orderBy('createdAt', direction), limit(80)]) : [[orderBy('order', 'asc'), limit(80)]];
     const stopHeads = headConstraints.map((constraints, type) => onSnapshot(query(reference, ...constraints), { includeMetadataChanges: true }, snapshot => {
       if (!current() || window.__suppressCloudWordsSnapshot) return;
       if (firstHead) {
@@ -557,16 +503,9 @@
         } catch (_) { /* The next explicit refresh retries; do not infer deletion offline. */ }
       });
       store.refreshCounts().catch(() => {});
-    }, error => {
-      clearTimeout(initialWaitTimer); rejectHead(error);
-      if (backoff?.classify?.(error).temporary) { backoff.pause(error); scheduleRecovery(); }
-      else console.warn('[Dictionary] Head listener:', error.code);
-    }));
-    window.addEventListener?.('online', recoverOnline);
+    }, error => { clearTimeout(initialWaitTimer); rejectHead(error); window.LootLinguaCloudBackoff?.pause(error); console.warn('[Dictionary] Head listener:', error.code); }));
     wordsUnsubscribe = () => {
-      clearTimeout(initialWaitTimer); clearTimeout(visibleTimer); clearTimeout(recoveryTimer); clearTimeout(backupTimer);
-      window.removeEventListener?.('online', recoverOnline);
-      visibleStops.forEach(entry => entry.stop()); stopHeads.forEach(stop => stop());
+      clearTimeout(initialWaitTimer); clearTimeout(visibleTimer); visibleStops.forEach(entry => entry.stop()); stopHeads.forEach(stop => stop());
       rejectHead(Object.assign(new Error('Dictionary owner changed.'), { code: 'dictionary/stale' })); store.dispose();
     };
   }
@@ -579,96 +518,6 @@
     wordsUnsubscribe?.();
     loadWordsFromCloud(user, mode);
     return true;
-  };
-
-  window.addEventListener?.('lootlingua:dictionary-outbox-confirmed', event => {
-    const { item, result } = event.detail || {};
-    if (item?.owner !== auth.currentUser?.uid || !result?.wordId) return;
-    if (result.removedFrom && result.originalId) {
-      const rows = readCustomWorldWordsFromStorage(result.removedFrom, item.owner).filter(word => String(word.id) !== result.originalId);
-      writeCustomWorldWordsToStorage(result.removedFrom, rows, item.owner);
-    }
-    if (item.payload.worldId && !result.restored) {
-      const worldId = item.payload.worldId;
-      const rows = readCustomWorldWordsFromStorage(worldId, item.owner);
-      if (result.removed) {
-        writeCustomWorldWordsToStorage(worldId, rows.filter(word => String(word.id) !== result.wordId), item.owner);
-      } else if (item.type === 'add' || item.type === 'transfer') {
-        if (!rows.some(word => String(word.id) === result.wordId)) {
-          writeCustomWorldWordsToStorage(worldId, [{ ...result.word, id: result.wordId }, ...rows], item.owner);
-        }
-      }
-      return;
-    }
-    const favorites = window.__lootlinguaStarredViewSource;
-    if (favorites?.owner === item.owner && favorites.words) {
-      if (result.removed || result.hidden || item.payload.patch?.starred === false) favorites.words.delete(result.wordId);
-      else if (item.payload.patch?.starred === true) favorites.words.set(result.wordId, { ...result.word, id: result.wordId });
-    }
-    if (result.removed || result.hidden || Object.hasOwn(item.payload.patch || {}, 'starred')) {
-      try { localStorage.removeItem('lootlingua:personal-starred-preview:v1:' + encodeURIComponent(item.owner)); } catch (_) {}
-    }
-    const store = window.LootLinguaDictionaryPages?.current(item.owner);
-    if (!store) return;
-    const prior = store.words().find(word => String(word.id) === result.wordId);
-    if (result.removed || result.hidden) {
-      store.merge([], [result.wordId]);
-    } else if (item.type === 'edit') {
-      const patch = item.payload.patch;
-      store.merge([{ ...(prior || item.payload.word), ...patch, id: result.wordId,
-        ...(Object.hasOwn(patch, 'meaning') ? { translation: patch.meaning } : {}) }]);
-    } else if (result.restored || item.type === 'transfer' || !prior) store.merge([{ ...prior, ...result.word, id: result.wordId }]);
-  });
-  window.addEventListener?.('lootlingua:dictionary-outbox', event => {
-    const user = auth.currentUser;
-    if (!user || event.detail?.owner !== user.uid) return;
-    const store = window.LootLinguaDictionaryPages?.current(user.uid);
-    if (store) window.applyCloudWordsFromSnapshot?.(store.words(), { paged: true, fromOfflineCache: store.state().offline });
-    const worldId = window.getActiveCustomWorldId?.();
-    if (worldId) window.applyCustomWorldWordsFromSnapshot?.(worldId, readCustomWorldWordsFromStorage(worldId, user.uid), { fromCache: true });
-  });
-
-  const starredReads = new Map();
-  window.loadStarredPersonalWords = async function() {
-    const user = auth.currentUser;
-    if (!user) return [];
-    const uid = user.uid;
-    const generation = Number(window.__lootlinguaAuthGeneration) || 0;
-    const current = () => auth.currentUser?.uid === uid && generation === (Number(window.__lootlinguaAuthGeneration) || 0);
-    const store = window.LootLinguaDictionaryPages?.current(uid);
-    if (store?.state().complete) return store.words();
-    const backoff = window.LootLinguaCloudBackoff;
-    const savedKey = 'lootlingua:personal-starred-preview:v1:' + encodeURIComponent(uid);
-    const remembered = () => {
-      try { return JSON.parse(localStorage.getItem(savedKey) || 'null'); }
-      catch (_) { return null; }
-    };
-    const combine = (starred, authoritative) => {
-      const ids = new Set(starred.map(word => String(word.id)));
-      const available = store?.words() || [];
-      return [...available.filter(word => !ids.has(String(word.id))).map(word => authoritative && word.starred ? { ...word, starred: false } : word), ...starred];
-    };
-    const saved = remembered();
-    if (saved && Date.now() - saved.at < 30000 && !backoff?.reason?.()) return combine(saved.words, true);
-    if (starredReads.has(uid)) return starredReads.get(uid);
-    const promise = Promise.resolve().then(async () => {
-      try {
-        backoff?.assertAvailable?.();
-        const snapshot = await getDocs(query(collection(db, 'users', uid, 'words'), where('starred', '==', true)));
-        if (!current()) return [];
-        if (snapshot.metadata?.fromCache) return combine(snapshot.docs.map(mapWordDoc), false);
-        const words = snapshot.docs.map(mapWordDoc);
-        try { localStorage.setItem(savedKey, JSON.stringify({ at: Date.now(), words })); } catch (_) {}
-        return combine(words, true);
-      } catch (error) {
-        if (!current()) return [];
-        if (!backoff?.classify?.(error).temporary) throw error;
-        backoff.pause(error);
-        return combine(saved?.words || [], false);
-      }
-    }).finally(() => { if (starredReads.get(uid) === promise) starredReads.delete(uid); });
-    starredReads.set(uid, promise);
-    return promise;
   };
 
   function mapWordDoc(d) {
@@ -940,7 +789,7 @@
     const assertCurrent = () => {
       if (auth.currentUser?.uid !== user.uid || generation !== (Number(window.__lootlinguaAuthGeneration) || 0)) throw wordLifecycleError('auth/identity-changed', 'The account changed during the word write.');
     };
-    window.LootLinguaCloudBackoff?.assertAvailable();
+    await window.LootLinguaDictionaryPages?.current(user.uid)?.ensureComplete();
     if (auth.currentUser?.uid !== user.uid) throw wordLifecycleError('word-lifecycle/user-mismatch', 'Word owner changed.');
     if (input.uid && String(input.uid) !== user.uid) {
       throw wordLifecycleError('word-lifecycle/user-mismatch', 'Word owner does not match the signed-in user.');
@@ -982,19 +831,7 @@
         removePrivateMembershipId
       )
       : null;
-    const pages = window.LootLinguaDictionaryPages?.current(user.uid);
-    let localWord = lifecycle.findUserWordByKey((pages?.words() || window.words || []).filter(row => !String(row.id || '').startsWith('pending-word-')), identity.wordKey);
-    if (!input.existingWordId && !localWord) {
-      if (pages && !pages.state().complete) {
-        const candidate = await getDoc(canonicalRef);
-        assertCurrent();
-        if (!candidate.exists()) {
-          if (pages.state().offline) throw wordLifecycleError('dictionary/offline', 'The server dictionary is still reconnecting.');
-          await pages.ensureComplete();
-        }
-        localWord = lifecycle.findUserWordByKey(pages.words(), identity.wordKey);
-      }
-    }
+    const localWord = lifecycle.findUserWordByKey(window.words || [], identity.wordKey);
     const splitLegacyProjection = source.type === 'published-gate' ||
       source.type === 'level-placement';
     const trace = window.LootLinguaOperations?.startTrace('word-source-upsert', {
@@ -1014,7 +851,7 @@
         trace?.count('firestoreReads', removePrivateSourceRef ? 3 : 2);
         const canonical = canonicalSnapshot.exists() ? canonicalSnapshot.data() : null;
         const legacyWordId = String(
-          input.existingWordId || canonical?.legacyWordId || (String(localWord?.id || '').startsWith('pending-word-') ? '' : localWord?.id) ||
+          input.existingWordId || canonical?.legacyWordId || localWord?.id ||
           deterministicUserWordId(identity.wordKey)
         );
         const legacyRef = doc(db, 'users', user.uid, 'words', legacyWordId);
@@ -1030,16 +867,6 @@
           1 + (membershipRef ? 1 : 0) + (removePrivateMembershipRef ? 1 : 0)
         );
         const legacy = legacySnapshot.exists() ? legacySnapshot.data() : null;
-        if (input.replayTransfer === true && removePrivateSource && !removePrivateMembershipSnapshot?.exists()) {
-          const same = source.type === 'manual' && sourceSnapshot.exists() && legacy &&
-            lifecycle.getPersonalDictionaryState(legacy) === 'active' &&
-            (legacy.word || legacy.text) === (word.word || word.text) &&
-            (legacy.meaning ?? legacy.translation ?? '') === (word.meaning ?? word.translation ?? '');
-          if (same || (membershipSnapshot?.exists() && sourceSnapshot.exists())) {
-            return { wordId: legacyWordId, membershipWordId: membershipRef?.id || '', wordKey: identity.wordKey };
-          }
-          throw wordLifecycleError('failed-precondition', 'The source membership is no longer in this world.');
-        }
         const incomingLegacy = legacyWordPayload(user.uid, word, identity, input);
         const educationalPatch = legacy ? missingEducationalPatch(legacy, incomingLegacy) : {};
         const movedDictionaryFields = {};
@@ -1082,22 +909,17 @@
             source
           ));
           trace?.count('firestoreWrites');
-        } else {
-          const needsWordKey = splitLegacyProjection && !Object.hasOwn(canonical, 'wordKey') &&
-            canonical.canonicalId === identity.wordKey && canonical.masteryKey === identity.wordKey &&
-            canonical.normalizedWord === identity.normalizedWord;
-          const countChanged = sourceLinked !== sourceRemoved;
-          if (needsWordKey || countChanged) {
-            const patch = needsWordKey ? { wordKey: identity.wordKey } : {};
-            if (countChanged) patch.sourceCount = Math.max(
+        } else if (sourceLinked !== sourceRemoved) {
+          transaction.update(canonicalRef, {
+            sourceCount: Math.max(
               0,
               (Number(canonical?.sourceCount) || 0) +
                 (sourceLinked ? 1 : 0) -
                 (sourceRemoved ? 1 : 0)
-            );
-            transaction.update(canonicalRef, { ...patch, updatedAt: serverTimestamp() });
-            trace?.count('firestoreWrites');
-          }
+            ),
+            updatedAt: serverTimestamp(),
+          });
+          trace?.count('firestoreWrites');
         }
 
         const legacyProjectionPending = splitLegacyProjection && !legacySnapshot.exists();
@@ -1415,18 +1237,14 @@
         sourceSummary: lifecycle.summarizeSources([]),
       };
     }
-    window.LootLinguaCloudBackoff?.assertAvailable?.();
-    const canonicalRef = doc(db, 'users', user.uid, 'contentWords', wordKey);
-    const canonicalSnapshot = await getDocFromServer(canonicalRef);
+    const canonicalSnapshot = await getDoc(doc(db, 'users', user.uid, 'contentWords', wordKey));
     const canonical = canonicalSnapshot.exists() ? canonicalSnapshot.data() : {};
     const legacyWordId = String(canonical.legacyWordId || '');
     const [legacySnapshot, sourceSummary] = await Promise.all([
       legacyWordId
-        ? getDocFromServer(doc(db, 'users', user.uid, 'words', legacyWordId))
+        ? getDoc(doc(db, 'users', user.uid, 'words', legacyWordId))
         : Promise.resolve(null),
-      canonicalSnapshot.exists() ? getDocsFromServer(collection(canonicalRef, 'sources')).then(snapshot =>
-        lifecycle.summarizeSources(snapshot.docs.map(item => ({ sourceId: item.id, ...item.data() }))))
-        : Promise.resolve(lifecycle.summarizeSources([])),
+      getUserWordSourceSummary(wordKey),
     ]);
     const personalDictionaryState = lifecycle.getPersonalDictionaryState(
       legacySnapshot?.exists() ? legacySnapshot.data() : wordOrKey
@@ -1443,8 +1261,6 @@
       requiresDisposition:
         personalDictionaryState === 'moved-to-private-world' && privateWorldCount <= 1,
       sourceSummary,
-      canonicalSourceCount: Number(canonical.sourceCount) || 0,
-      canonicalUpdatedAt: canonical.updatedAt?.toMillis?.() || 0,
       removingWorldId: String(worldId || ''),
     };
   }
@@ -1505,62 +1321,48 @@
         trace?.count('firestoreReads', 3);
         const canonical = canonicalSnapshot.exists() ? canonicalSnapshot.data() : null;
         const legacyWordId = String(canonical?.legacyWordId || '');
-        if (!membershipSnapshot.exists() && !sourceSnapshot.exists()) return { removed: true, sourceRemoved: false };
-        if (legacyWordId !== impact.legacyWordId || (Number(canonical?.sourceCount) || 0) !== impact.canonicalSourceCount ||
-            (canonical?.updatedAt?.toMillis?.() || 0) !== impact.canonicalUpdatedAt) {
-          throw wordLifecycleError('failed-precondition', 'Word membership changed on another device.');
-        }
         const legacyRef = legacyWordId
           ? doc(db, 'users', user.uid, 'words', legacyWordId)
           : null;
         const legacySnapshot = legacyRef ? await transaction.get(legacyRef) : null;
         if (legacyRef) trace?.count('firestoreReads');
 
-        if (auth.currentUser?.uid !== user.uid) throw wordLifecycleError('auth/identity-changed', 'The account changed.');
-        const isMoved = legacySnapshot?.exists() &&
-          lifecycle.getPersonalDictionaryState(legacySnapshot.data()) === 'moved-to-private-world';
-        if (isMoved && impact.privateWorldCount <= 1 && !disposition) {
-          const error = wordLifecycleError('word-lifecycle/disposition-required', 'Choose what should happen to the word.');
-          error.impact = { ...impact, requiresDisposition: true };
-          throw error;
-        }
         if (membershipSnapshot.exists()) {
           transaction.delete(membershipRef);
           trace?.count('firestoreWrites');
         }
         const sourceRemoved = sourceSnapshot.exists();
-        const deletePersonal = disposition === 'delete' && impact.privateWorldCount <= 1 && legacySnapshot?.exists();
-        let sourceCount = Math.max(0, (Number(canonical?.sourceCount) || 0) - (sourceRemoved ? 1 : 0));
+        const sourceCount = Math.max(
+          0,
+          (Number(canonical?.sourceCount) || 0) - (sourceRemoved ? 1 : 0)
+        );
         if (sourceRemoved) {
           transaction.delete(sourceRef);
           trace?.count('firestoreWrites');
-        }
-        if (deletePersonal) {
-          for (const existingSource of impact.sourceSummary.sources) {
-            if (existingSource.sourceId === source.sourceId) continue;
-            transaction.delete(doc(canonicalRef, 'sources', existingSource.sourceId));
+          if (canonicalSnapshot.exists()) {
+            transaction.update(canonicalRef, {
+              sourceCount,
+              updatedAt: serverTimestamp(),
+            });
             trace?.count('firestoreWrites');
           }
-          sourceCount = 0;
         }
-        if ((sourceRemoved || deletePersonal) && canonicalSnapshot.exists()) {
-          transaction.update(canonicalRef, { sourceCount, updatedAt: serverTimestamp() });
+        if (
+          disposition === 'return-personal' &&
+          legacySnapshot?.exists() &&
+          lifecycle.getPersonalDictionaryState(legacySnapshot.data()) !== 'active'
+        ) {
+          transaction.update(legacyRef, { personalDictionaryState: 'active' });
           trace?.count('firestoreWrites');
         }
-        const deleteOrphanedLegacy = Boolean(legacySnapshot?.exists() && disposition !== 'return-personal' &&
-          (deletePersonal || (disposition !== 'keep-hidden' && legacySnapshot.data()?.hiddenFromDictionary === true && sourceCount === 0)));
+        const deleteOrphanedLegacy = Boolean(
+          legacySnapshot?.exists() &&
+          legacySnapshot.data()?.hiddenFromDictionary === true &&
+          sourceCount === 0
+        );
         if (deleteOrphanedLegacy) {
           transaction.delete(legacyRef);
           trace?.count('firestoreWrites');
-        } else if (disposition === 'return-personal' && legacySnapshot?.exists()) {
-          const data = legacySnapshot.data();
-          const patch = {};
-          if (lifecycle.getPersonalDictionaryState(data) !== 'active') patch.personalDictionaryState = 'active';
-          if (data.hiddenFromDictionary === true) Object.assign(patch, { hiddenFromDictionary: false, hiddenFromDictionaryAt: null });
-          if (Object.keys(patch).length) {
-            transaction.update(legacyRef, patch);
-            trace?.count('firestoreWrites');
-          }
         }
         return {
           removed: membershipSnapshot.exists(),
@@ -1822,11 +1624,6 @@
     return update;
   }
 
-  function quizLearningTimestamp(state) {
-    const value = state.last_quizzed_at || state.lastQuizzedAt;
-    return value?.toMillis?.() || Number(value) || Date.parse(value || '') || 0;
-  }
-
   window.commitQuizLearningBatchToCloud = async function(payload = {}) {
     const user = auth.currentUser;
     const ownerId = String(payload.ownerId || '');
@@ -1869,41 +1666,20 @@
         if (auth.currentUser?.uid !== ownerId) {
           return { saved: false, stale: true, firestoreWrites };
         }
+        const batch = writeBatch(db);
         const chunk = wordOperations.slice(offset, offset + maxWordWritesPerBatch);
-        const masteryRef = doc(db, 'users', ownerId, 'meta', 'word_mastery');
-        if (payload.sessionId && (chunk.length || (firstBatch && hasMastery))) {
-          firestoreWrites += await runTransaction(db, async transaction => {
-            const [savedMastery, ...copies] = await Promise.all([
-              firstBatch && hasMastery ? transaction.get(masteryRef) : Promise.resolve(null),
-              ...chunk.map(operation => transaction.get(operation.ref)),
-            ]);
-            if (auth.currentUser?.uid !== ownerId) throw wordLifecycleError('auth/identity-changed', 'The account changed.');
-            let writes = 0;
-            if (savedMastery) {
-              const previous = savedMastery.data()?.entries || {};
-              const entries = Object.fromEntries(Object.entries(masteryEntries).filter(([key, state]) =>
-                !previous[key] || quizLearningTimestamp(previous[key]) < quizLearningTimestamp(state)));
-              if (Object.keys(entries).length) {
-                transaction.set(masteryRef, { entries, updatedAt: new Date() }, { merge: true });
-                writes++;
-              }
-            }
-            chunk.forEach((operation, index) => {
-              if (!copies[index].exists() || quizLearningTimestamp(copies[index].data()) >= quizLearningTimestamp(operation.data)) return;
-              transaction.update(operation.ref, operation.data);
-              writes++;
-            });
-            return writes;
-          });
-        } else if (chunk.length || (firstBatch && hasMastery)) {
-          const batch = writeBatch(db);
-          if (firstBatch && hasMastery) {
-            batch.set(masteryRef, { entries: masteryEntries, updatedAt: new Date() }, { merge: true });
-            firestoreWrites++;
-          }
-          chunk.forEach(operation => { batch.update(operation.ref, operation.data); firestoreWrites++; });
-          await batch.commit();
+        if (firstBatch && hasMastery) {
+          batch.set(doc(db, 'users', ownerId, 'meta', 'word_mastery'), {
+            entries: masteryEntries,
+            updatedAt: new Date(),
+          }, { merge: true });
+          firestoreWrites += 1;
         }
+        chunk.forEach((operation) => {
+          batch.update(operation.ref, operation.data);
+          firestoreWrites += 1;
+        });
+        if (chunk.length || (firstBatch && hasMastery)) await batch.commit();
         offset += chunk.length;
         firstBatch = false;
       } while (offset < wordOperations.length);
@@ -2095,7 +1871,7 @@
       if (typeof window.isActiveCustomWorld !== 'function' || !window.isActiveCustomWorld(listenerWorldId)) return;
       const cloudWords = snapshot.docs.map(mapWordDoc);
       if (typeof window.applyCustomWorldWordsFromSnapshot === 'function') {
-        window.applyCustomWorldWordsFromSnapshot(listenerWorldId, cloudWords, { fromCache: snapshot.metadata.fromCache });
+        window.applyCustomWorldWordsFromSnapshot(listenerWorldId, cloudWords);
       }
     }, (error) => {
       console.warn("listenCustomWorldWordsFromCloud:", error.code || error.message, error);
@@ -2132,7 +1908,7 @@
     };
   };
 
-  window.saveCustomWorldToCloud = async function(world, options = {}) {
+  window.saveCustomWorldToCloud = async function(world) {
     const user = auth.currentUser;
     if (!user || !world?.id) return false;
     const worldId = String(world.id).replace(/\//g, '_').slice(0, 500);
@@ -2145,34 +1921,18 @@
       hasAuth: Boolean(user),
     });
     try {
-      window.LootLinguaCloudBackoff?.assertAvailable?.();
-      const reference = doc(db, "users", user.uid, "customWorlds", worldId);
-      const fields = {
+      await setDoc(doc(db, "users", user.uid, "customWorlds", worldId), {
         name: world.name || 'عالم جديد',
         description: world.description || '',
         emoji: world.emoji || '📘',
         userId: user.uid,
         createdAt: world.createdAt || new Date(),
         updatedAt: new Date(),
-      };
-      if (options.reconcile) {
-        await runTransaction(db, async transaction => {
-          const snapshot = await transaction.get(reference);
-          if (auth.currentUser?.uid !== user.uid) throw Object.assign(new Error('The account changed.'), { code: 'auth/identity-changed' });
-          const same = (a, b) => ['name', 'description', 'emoji'].every(field => String(a?.[field] || '') === String(b?.[field] || ''));
-          const data = snapshot.data();
-          if (data && same(data, fields)) return;
-          if ((data && (!world.syncBase || !same(data, world.syncBase))) || (!data && world.syncBase)) {
-            throw Object.assign(new Error('The private world changed on another device.'), { code: 'failed-precondition' });
-          }
-          transaction.set(reference, fields, { merge: true });
-        });
-      } else await setDoc(reference, fields, { merge: true });
+      }, { merge: true });
       console.info("[LootLingua customWorlds] setDoc success", { uid: user.uid, worldId, path });
       return true;
     } catch (e) {
       window.__lastCustomWorldSaveError = `${e.code || 'unknown'}: ${e.message || e}`;
-      if (options.propagate) throw e;
       console.warn("[LootLingua customWorlds] setDoc failed", {
         uid: user.uid,
         worldId,
@@ -2188,23 +1948,9 @@
     const user = auth.currentUser;
     if (!user || !worldId) return false;
     try {
-      window.LootLinguaCloudBackoff?.assertAvailable?.();
-      const worldRef = doc(db, 'users', user.uid, 'customWorlds', String(worldId));
       const wordsRef = collection(db, "users", user.uid, "customWorlds", String(worldId), "words");
-      const sameWorld = data => !data || ['name', 'description', 'emoji'].every(field => String(data[field] || '') === String(options.base?.[field] || ''));
-      if (options.base && !sameWorld((await getDoc(worldRef)).data())) throw wordLifecycleError('failed-precondition', 'The world changed on another device.');
       const snap = await getDocs(wordsRef);
-      if (options.wordIds && snap.docs.some(item => !options.wordIds.includes(item.id))) {
-        throw wordLifecycleError('failed-precondition', 'New words appeared in this world before removal.');
-      }
-      const remove = async (item) => {
-        if (auth.currentUser?.uid !== user.uid) throw wordLifecycleError('auth/identity-changed', 'The account changed.');
-        if (options.base && options.action === 'move') {
-          await upsertUserWordWithSource({ word: item.data(), source: { type: 'manual' },
-            restoreHidden: true, personalDictionaryState: 'active', removePrivateWorldId: String(worldId),
-            removePrivateMembershipId: item.id, replayTransfer: true, operationId: `remove-world:${worldId}` });
-          return;
-        }
+      await Promise.all(snap.docs.map(async (item) => {
         const impact = await getPrivateWorldRemovalImpact(String(worldId), item.data());
         const disposition = options.action === 'move'
           ? 'return-personal'
@@ -2215,29 +1961,27 @@
           item.data(),
           { impact, disposition }
         );
-      };
-      if (options.base) {
-        for (const item of snap.docs) await remove(item);
-        if (!(await getDocs(wordsRef)).empty) throw wordLifecycleError('failed-precondition', 'The private world has newer words.');
-        await runTransaction(db, async transaction => {
-          const observed = await transaction.get(worldRef);
-          if (auth.currentUser?.uid !== user.uid) throw wordLifecycleError('auth/identity-changed', 'The account changed.');
-          if (!sameWorld(observed.data())) throw wordLifecycleError('failed-precondition', 'The world changed before removal was confirmed.');
-          if (observed.exists()) transaction.delete(worldRef);
-        });
-      } else {
-        await Promise.all(snap.docs.map(remove));
-        await deleteDoc(worldRef);
-      }
+        if (options.action !== 'move' && disposition === 'delete' && impact.legacyWordId) {
+          const remainingSources = (impact.sourceSummary?.sources || []).filter((source) => !(
+            source.addedFrom === 'private-world' &&
+            String(source.customWorldId || '') === String(worldId)
+          ));
+          await deletePersonalUserWord(
+            impact.legacyWordId,
+            item.data(),
+            wordLifecycleApi().summarizeSources(remainingSources)
+          );
+        }
+      }));
+      await deleteDoc(doc(db, "users", user.uid, "customWorlds", String(worldId)));
       return true;
     } catch (e) {
-      if (options.propagate) throw e;
       console.warn("deleteCustomWorldFromCloud:", e.message);
       return false;
     }
   };
 
-  window.saveCustomWorldWordToCloud = async function(worldId, word = {}, options = {}) {
+  window.saveCustomWorldWordToCloud = async function(worldId, word = {}) {
     const user = auth.currentUser;
     if (!user || !worldId) return null;
     try {
@@ -2245,7 +1989,7 @@
         word,
         source: { type: 'private-world', customWorldId: String(worldId) },
         privateWorldMembership: true,
-        restoreHidden: options.restoreHidden === true,
+        restoreHidden: false,
         hiddenOnCreate: true,
         personalDictionaryState: word.personalDictionaryState || 'moved-to-private-world',
         operationId: word.operationId || `private-world:${String(worldId)}`,
@@ -2254,7 +1998,6 @@
       });
       return result.membershipWordId || null;
     } catch (e) {
-      if (options.propagate) throw e;
       console.error("saveCustomWorldWordToCloud:", e);
       return null;
     }
@@ -2313,7 +2056,7 @@
     return update;
   }
 
-  async function updateDictionaryWordDocument(docId, data, worldId, options = {}) {
+  async function updateDictionaryWordDocument(docId, data, worldId) {
     const user = auth.currentUser;
     if (!user) {
       const error = new Error('Sign in before updating a dictionary word.');
@@ -2333,63 +2076,60 @@
       : ['users', owner.uid, 'customWorlds', dictionaryWordDocumentId(worldId), 'words', wordId];
     const update = buildDictionaryWordCloudUpdate(data);
     const ref = doc(db, ...path);
-    const hasRename = Object.prototype.hasOwnProperty.call(update, 'word');
-    function checkedExisting(snapshot) {
+    if (Object.prototype.hasOwnProperty.call(update, 'word')) {
+      const snapshot = await getDoc(ref);
       assertCurrentOwner();
       if (!snapshot.exists()) {
         throw dictionaryWordWriteError('Dictionary word no longer exists.', 'dictionary/missing-document');
       }
       const existing = snapshot.data() || {};
-      if (!hasRename) return existing;
       const lifecycle = wordLifecycleApi();
       const existingKey = String(existing.wordKey || lifecycle.normalizeIdentity(existing).wordKey || '');
       const nextKey = lifecycle.normalizeIdentity(update.word).wordKey;
       // Renaming an identity also requires migrating sources and learning data.
-      if (!existingKey || !nextKey || existingKey !== nextKey) throw dictionaryWordWriteError('Add a different word as a new entry.', 'dictionary/identity-change');
-      return existing;
+      // This API permits display corrections only; it never transfers progress.
+      if (!existingKey || !nextKey || existingKey !== nextKey) {
+        throw dictionaryWordWriteError('Add a different word as a new entry.', 'dictionary/identity-change');
+      }
     }
-    window.LootLinguaCloudBackoff?.assertAvailable?.();
-    if (options.expected) {
-      await runTransaction(db, async transaction => {
-        const existing = checkedExisting(await transaction.get(ref));
-        const value = key => key === 'word' ? existing.text || existing.word || ''
-          : key === 'meaning' ? existing.meaning ?? existing.translation ?? ''
-            : existing[key] ?? (key === 'starred' ? false : '');
-        const changed = Object.keys(data).filter(key => value(key) !== data[key]);
-        if (changed.some(key => value(key) !== options.expected[key])) {
-          throw dictionaryWordWriteError('The word was changed on another device.', 'failed-precondition');
-        }
-        if (changed.length) transaction.update(ref, update);
-      });
-      return true;
-    }
-    if (hasRename) checkedExisting(await getDoc(ref));
     assertCurrentOwner();
     // Propagate failures: callers decide whether to keep or roll back local edits.
     await updateDoc(ref, update);
-    if (worldId === undefined && Object.hasOwn(update, 'starred')) {
-      try { localStorage.removeItem('lootlingua:personal-starred-preview:v1:' + encodeURIComponent(owner.uid)); } catch (_) {}
-    }
     return true;
   }
 
-  window.updateDictionaryWordInCloud = async function(docId, data, options) {
-    return updateDictionaryWordDocument(docId, data, undefined, options);
+  window.updateDictionaryWordInCloud = async function(docId, data) {
+    return updateDictionaryWordDocument(docId, data);
   };
 
-  window.updateCustomWorldDictionaryWordInCloud = async function(worldId, docId, data, options) {
+  window.updateCustomWorldDictionaryWordInCloud = async function(worldId, docId, data) {
     // A missing custom-world ID must never fall back to the personal dictionary.
-    return updateDictionaryWordDocument(docId, data, dictionaryWordDocumentId(worldId), options);
+    return updateDictionaryWordDocument(docId, data, dictionaryWordDocumentId(worldId));
   };
 
   window.deleteCustomWorldWordFromCloud = async function(worldId, id, word, options = {}) {
-    if (!auth.currentUser || !worldId || !id) return false;
+    const user = auth.currentUser;
+    if (!user || !worldId || !id) return false;
     try {
-      const result = await removePrivateWorldMembership(String(worldId), String(id), word || {}, options);
-      return options.propagate ? result : true;
-    } catch (error) {
-      if (options.propagate) throw error;
-      console.error('deleteCustomWorldWordFromCloud:', error);
+      const impact = options.impact || await getPrivateWorldRemovalImpact(worldId, word || {});
+      await removePrivateWorldMembership(String(worldId), String(id), word || {}, {
+        impact,
+        disposition: options.disposition,
+      });
+      if (options.disposition === 'delete' && impact.legacyWordId) {
+        const remainingSources = (impact.sourceSummary?.sources || []).filter((source) => !(
+          source.addedFrom === 'private-world' &&
+          String(source.customWorldId || '') === String(worldId)
+        ));
+        await deletePersonalUserWord(
+          impact.legacyWordId,
+          word || impact.wordKey,
+          wordLifecycleApi().summarizeSources(remainingSources)
+        );
+      }
+      return true;
+    } catch (e) {
+      console.error("deleteCustomWorldWordFromCloud:", e);
       return false;
     }
   };
@@ -2431,80 +2171,6 @@
 
   let activeQuizSessionWriteChain = Promise.resolve();
 
-  const quizDraftKey = uid => 'lootlingua:quiz-checkpoint:v1:' + encodeURIComponent(uid);
-  const readQuizDraft = uid => {
-    try { return JSON.parse(localStorage.getItem(quizDraftKey(uid)) || 'null'); }
-    catch (_) { return null; }
-  };
-  const quizDraftOutbox = window.LootLinguaOperations?.createOutbox?.('quiz-draft', async (item, current) => {
-    const draft = readQuizDraft(item.owner);
-    if (!draft?.revision) throw Object.assign(new Error('The local quiz checkpoint is missing.'), { code: 'sync/local-storage' });
-    const reference = doc(db, 'users', item.owner, 'meta', 'active_quiz_session');
-    const accepted = await runTransaction(db, async transaction => {
-      const snapshot = await transaction.get(reference);
-      if (!current()) throw Object.assign(new Error('The quiz account changed.'), { code: 'auth/identity-changed' });
-      const remote = snapshot.data();
-      if (!draft.session) {
-        if (remote?.id === draft.removedId) transaction.delete(reference);
-        return null;
-      }
-      if (remote?.id !== draft.session.id && Number(remote?.createdAt || 0) > Number(draft.session.createdAt || 0)) return remote;
-      if (remote?.id === draft.session.id && Number(remote.quizIndex || 0) > Number(draft.session.quizIndex || 0)) return remote;
-      if (!remote || JSON.stringify(remote) !== JSON.stringify(draft.session)) transaction.set(reference, draft.session);
-      return draft.session;
-    });
-    if (!current()) return;
-    if (readQuizDraft(item.owner)?.revision !== draft.revision) return { retryLatest: true };
-    localStorage.setItem(quizDraftKey(item.owner), JSON.stringify({ ...draft, session: accepted, confirmed: true }));
-  });
-
-  window.stageActiveQuizCheckpoint = function(session, expectedId) {
-    const user = auth.currentUser;
-    if (!user || !quizDraftOutbox) return false;
-    const existing = readQuizDraft(user.uid);
-    if (!session && expectedId && existing?.session && existing.session.id !== expectedId) return true;
-    const removedId = expectedId || existing?.session?.id || existing?.removedId;
-    if (!session && !removedId) return false;
-    if (existing && JSON.stringify(existing.session) === JSON.stringify(session) && (session || removedId === existing.removedId)) return true;
-    const revision = window.crypto?.randomUUID?.() || String(Date.now()) + Math.random();
-    try {
-      localStorage.setItem(quizDraftKey(user.uid), JSON.stringify({ revision, session, removedId }));
-      quizDraftOutbox.enqueue('checkpoint', {}, { id: 'active', lane: 'active' });
-      quizDraftOutbox.schedule(session ? 2500 : 600);
-      window.LootLinguaOperations?.syncStorageFailure?.(user.uid, 'quiz-checkpoint', false);
-      return true;
-    } catch (error) {
-      window.LootLinguaOperations?.syncStorageFailure?.(user.uid, 'quiz-checkpoint', true);
-      throw error;
-    }
-  };
-  window.clearCompletedQuizCheckpoint = async function(sessionId, owner) {
-    if (auth.currentUser?.uid !== owner) return;
-    const reference = doc(db, 'users', owner, 'meta', 'active_quiz_session');
-    await runTransaction(db, async transaction => {
-      const snapshot = await transaction.get(reference);
-      if (auth.currentUser?.uid !== owner) throw wordLifecycleError('auth/identity-changed', 'The account changed.');
-      if (snapshot.data()?.id === sessionId) transaction.delete(reference);
-    });
-    if (auth.currentUser?.uid === owner && readQuizDraft(owner)?.session?.id === sessionId) {
-      window.stageActiveQuizCheckpoint(null, sessionId);
-    }
-  };
-  window.addEventListener('lootlingua:auth-state', () => {
-    const owner = auth.currentUser?.uid;
-    if (!owner) return;
-    const session = readQuizDraft(owner)?.session;
-    if (session) {
-      try { window.queueCompletedQuizResult?.(session); }
-      catch (error) { console.error('[Quiz] Could not queue a saved result.', error?.name); }
-    }
-  });
-
-  window.hasLocalQuizCheckpoint = function(sessionId) {
-    const uid = auth.currentUser?.uid;
-    return Boolean(uid && sessionId && readQuizDraft(uid)?.session?.id === sessionId);
-  };
-
   window.saveActiveQuizSessionToCloud = async function(session) {
     const user = auth.currentUser;
     if (!user || !session) return false;
@@ -2526,17 +2192,10 @@
   window.loadActiveQuizSessionFromCloud = async function() {
     const user = auth.currentUser;
     if (!user) return null;
-    const local = readQuizDraft(user.uid);
-    if (local && !local.confirmed) return local.session;
-    if (local?.session && window.isQuizResultQueued?.(user.uid, local.session.id)) return null;
     try {
-      window.LootLinguaCloudBackoff?.assertAvailable();
       const snap = await getDoc(doc(db, "users", user.uid, "meta", "active_quiz_session"));
-      if (auth.currentUser?.uid !== user.uid) return null;
       return snap.exists() ? snap.data() : null;
     } catch (e) {
-      const backoff = window.LootLinguaCloudBackoff;
-      if (backoff?.classify?.(e).temporary && auth.currentUser?.uid === user.uid) return readQuizDraft(user.uid)?.session || null;
       console.warn("activeQuizSession load:", e.message);
       return null;
     }

@@ -1,4 +1,4 @@
-import { applyProfileIntent, TREASURE_CAPACITY, TREASURE_TYPES, treasureChests, treasureSlots } from './profile-sync-policy.mjs?v=streak-days-1';
+import { applyProfileIntent, TREASURE_CAPACITY, TREASURE_TYPES, treasureChests, treasureSlots } from './profile-sync-policy.mjs?v=20261113-treasure-v1';
 
 const root = window;
 const guestKey = 'lootlingua:guest-treasure:v1';
@@ -44,12 +44,11 @@ async function commit(command) {
   try {
     if (uid !== 'guest') {
       const result = await root.commitProfileIntent?.(command);
-      return isCurrent() && (result?.saved || result?.deferred) ? result : { reason: isCurrent() ? 'save-failed' : 'owner-changed' };
+      return isCurrent() && result?.saved ? result : { reason: isCurrent() ? 'save-failed' : 'owner-changed' };
     }
     const work = () => {
       if (!isCurrent()) return { reason: 'owner-changed' };
       const guest = finishGuestReward(readGuest());
-      if (command.type === 'treasure-open') root.checkAndUpdateStreak?.();
       const current = root.getLootlinguaProfilePayload();
       const next = applyProfileIntent({
         ...guest, motivationRewards: root.LootLinguaMotivation?.getGuestState?.(),
@@ -187,7 +186,7 @@ function draw() {
         time.dataset.chestTime = '';
         slot.append(name, time);
         slot.addEventListener('click', () => {
-          if (chest.readyAt <= Date.now()) void runAction({ type: 'treasure-open', chestId: chest.id, eventId: `open:${chest.id}` });
+          if (chest.readyAt <= Date.now()) void runAction({ type: 'treasure-open', chestId: chest.id, eventId: root.crypto.randomUUID() });
           else root.showToast?.(`${describe(chest)}. يفتح بعد ${formatLootTime(chest.readyAt - Date.now())}.`, 'info', { persist: false });
         });
       } else slot.setAttribute('aria-label', 'خانة فارغة');

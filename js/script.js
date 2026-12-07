@@ -1441,7 +1441,7 @@ function loadFeatureScript(src, options = {}) {
 function loadLootLinguaAdminAccess() {
   if (window.LootLinguaAdminCloud) return Promise.resolve();
   if (adminAccessLoadPromise) return adminAccessLoadPromise;
-  adminAccessLoadPromise = loadFeatureScript('js/admin-cloud.js?v=admin-rank-rollout-2', { module: true }).catch((error) => {
+  adminAccessLoadPromise = loadFeatureScript('js/admin-cloud.js?v=admin-content-3', { module: true }).catch((error) => {
     adminAccessLoadPromise = null;
     throw error;
   });
@@ -1454,7 +1454,7 @@ window.loadLootLinguaAdminFeature = function() {
   adminFeatureLoadPromise = (async () => {
     await loadLootLinguaAdminAccess();
     await loadFeatureScript('js/admin-word-import.js?v=20260729-1');
-    await loadFeatureScript('js/admin.js?v=admin-rank-rollout-2');
+    await loadFeatureScript('js/admin.js?v=admin-content-3');
     await loadFeatureScript('js/test-clock.js?v=20260729-2', { module: true });
   })().catch((error) => {
     adminFeatureLoadPromise = null;
@@ -1675,19 +1675,12 @@ function displayNextToast() {
   const t = document.getElementById('toastMessage');
   const queue = window.__toastQueue || (window.__toastQueue = []);
   if (!t || window.__toastActive || queue.length === 0) return;
-  while (queue.length && queue[0].notificationId && window.LootLinguaNotificationStore &&
-      window.LootLinguaNotificationRuntime?.canDisplayGateAction(window.LootLinguaNotificationStore.find(queue[0].notificationId) || {}) === false) {
-    queue.shift();
-  }
-  if (!queue.length) return;
   const entry = queue.shift();
   window.__toastActive = entry;
   const content = document.createElement('span');
   content.className = 'toast-text';
   content.textContent = entry.preview;
   t.classList.toggle('toast-wrap', entry.wrap === true);
-  t.classList.toggle('toast-critical', entry.critical === true);
-  t.classList.toggle('toast-notification', entry.fromNotificationCenter === true);
   t.replaceChildren(content);
   if (entry.notificationId) {
     const details = document.createElement('button');
@@ -1759,13 +1752,8 @@ function showToast(msg, type = 'info', duration = 2500, options = {}) {
     duration: Math.min(12000, Math.max(1200, displayDuration || 2500)),
     notificationId,
     toastDedupeKey,
-    critical: settings.critical === true,
-    fromNotificationCenter: Boolean(settings.notificationId),
-    presentationOwner: window.LootLinguaGateLessonView?.isOpen?.()
-      ? (window.auth?.currentUser?.uid || 'guest') : '',
   };
-  if ((window.__entryExperienceActive || (window.LootLinguaGateLessonView?.isOpen?.() && (type !== 'warning' || queuedEntry.fromNotificationCenter))) &&
-      type !== 'danger' && settings.critical !== true) {
+  if (window.__entryExperienceActive && type !== 'danger' && settings.critical !== true) {
     const deferred = window.__entryDeferredToastQueue || (window.__entryDeferredToastQueue = []);
     deferred.push(queuedEntry);
     if (deferred.length > 12) deferred.splice(0, deferred.length - 12);
@@ -1786,10 +1774,7 @@ window.flushDeferredEntryToasts = function() {
   // low-priority preview after Entry so completion never releases a toast storm.
   const pending = deferred.splice(0, deferred.length);
   const first = pending.find(
-    (candidate) => (!candidate.notificationId ||
-      window.LootLinguaNotificationRuntime?.canDisplayGateAction(window.LootLinguaNotificationStore?.find(candidate.notificationId) || {}) !== false) &&
-      (!candidate.presentationOwner || candidate.presentationOwner === (window.auth?.currentUser?.uid || 'guest')) &&
-      !findInFlightToast(candidate?.toastDedupeKey, { includeDeferred: false })
+    (candidate) => !findInFlightToast(candidate?.toastDedupeKey, { includeDeferred: false })
   );
   if (first) queue.push(first);
   if (queue.length > 20) queue.splice(0, queue.length - 20);
@@ -1884,7 +1869,6 @@ window.getLootlinguaProfilePayload = function() {
     dailyQuestState:  loadJSON(getDailyQuestStorageKey(dailyQuestDate), { claimed: {}, flags: {} }),
     streakFreezes:    loadInt('lootlinguaStreakFreezes', 0),
     freezeSaves:      loadInt('lootlinguaFreezeSaves', 0),
-    streakState:      loadJSON('lootlinguaDailyStreakState', null),
     gameDictAdds:     loadInt('lootlinguaGameDictAdds', 0),
     perfectQuizzes:   loadInt('lootlinguaPerfectQuizzes', 0),
     extraChests:      loadJSON('lootlinguaExtraChests', []),
@@ -1918,7 +1902,6 @@ window.resetLootlinguaProfileState = function(options = {}) {
     'lootlinguaActiveTitleId',
     'lootlinguaStreakFreezes',
     'lootlinguaFreezeSaves',
-    'lootlinguaDailyStreakState',
     'lootlinguaGameDictAdds',
     'lootlinguaPerfectQuizzes',
     'lootlinguaExtraChests',
@@ -2096,7 +2079,6 @@ window.mergeLootlinguaProfileFromCloud = function(d, options = {}) {
     if (typeof saveTitleState === 'function') saveTitleState(mergedTitles);
     else saveJSON('lootlinguaTitlesState', mergedTitles);
   }
-  if (d.streakState?.settledThrough) saveJSON('lootlinguaDailyStreakState', d.streakState);
   if (d.streakFreezes !== undefined) saveInt('lootlinguaStreakFreezes', Math.max(loadInt('lootlinguaStreakFreezes', 0), Number(d.streakFreezes) || 0));
   if (d.freezeSaves !== undefined) saveInt('lootlinguaFreezeSaves', Math.max(loadInt('lootlinguaFreezeSaves', 0), Number(d.freezeSaves) || 0));
   if (d.gameDictAdds !== undefined) saveInt('lootlinguaGameDictAdds', Math.max(loadInt('lootlinguaGameDictAdds', 0), Number(d.gameDictAdds) || 0));

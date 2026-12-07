@@ -36,7 +36,7 @@ export function createSavedGuestFlow({ app, appSdk, auth, sdk, guestAuth, emulat
     if (progress) return progress;
     const [firestore, imports] = await Promise.all([
       import('https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js'),
-      import('./guest-progress-merge.js?v=streak-days-1'),
+      import('./guest-progress-merge.js?v=full-merge-1'),
     ]);
     const configured = new WeakSet();
     progress = imports.createGuestProgressMerge({
@@ -85,11 +85,6 @@ export function createSavedGuestFlow({ app, appSdk, auth, sdk, guestAuth, emulat
       const user = await sessions.continueAsTarget(current.selection);
       active = null;
       dialog.close();
-      if (action === 'merge') {
-        window.dispatchEvent(new CustomEvent('lootlingua:saved-guest-merged', {
-          detail: { sourceUid: current.selection.source.uid, targetUid: user.uid },
-        }));
-      }
       await onAuthenticated(user, action);
     } catch (error) {
       const message = error?.code === 'guest-saved/session-changed'

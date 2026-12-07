@@ -119,7 +119,7 @@ function renderStatsNumbersFromData() {
   const vals=Object.values(map).filter(v=>v>0);
   const s=(id,v)=>{const e=document.getElementById(id);if(e)e.textContent=v;};
   s('statTotal',   personalWords.length);
-  s('statStreak', (window.getDailyStreakStatus?.().count ?? dailyStreak) + ' يوم');
+  s('statStreak',  dailyStreak+' يوم');
   s('statStarred', personalWords.filter(w=>w.starred).length);
   s('statForgot',  personalWords.filter(w => getWordMasteryState(w).mastery_status === 'Mastered').length);
   s('statDays',    Object.keys(map).filter(k=>map[k]>0).length+' يوم');
@@ -195,15 +195,8 @@ function syncWordMetaInDom() {
 window.applyCloudWordsFromSnapshot = function(cloudWords, options = {}) {
   const prev = Array.isArray(window.words) ? window.words : [];
   const uid = window.auth?.currentUser?.uid;
-  let base = cloudWords;
-  const favorites = window.__lootlinguaStarredViewSource;
-  if (currentView === 'starred' && favorites?.owner === uid && favorites?.words) {
-    const loaded = new Set(cloudWords.map(word => String(word.id)));
-    base = [...cloudWords, ...[...favorites.words.values()].filter(word => !loaded.has(String(word.id)))];
-  }
-  const projected = window.LootLinguaDictionarySync?.project(base, uid, '', options.fromOfflineCache === true) || base;
-  let normalized = options.paged ? [...projected].sort((a, b) =>
-    (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER)) : applyStoredWordOrder(projected);
+  let normalized = options.paged ? [...cloudWords].sort((a, b) =>
+    (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER)) : applyStoredWordOrder(cloudWords);
   if (!isCustomWorldView()) {
     const expanded = new Set(prev.filter(word => word.expanded).map(word => String(word.id)));
     normalized = normalized.map(word => ({ ...word, expanded: expanded.has(String(word.id)) }));
@@ -216,13 +209,13 @@ window.applyCloudWordsFromSnapshot = function(cloudWords, options = {}) {
   }
   if (isCustomWorldView()) {
     if (typeof window.writeWordsToStorage === 'function') {
-      window.writeWordsToStorage(projected === cloudWords ? normalized : cloudWords, 'normal', uid);
+      window.writeWordsToStorage(normalized, 'normal', uid);
     }
     return;
   }
   window.words = normalized;
   if (typeof window.writeWordsToStorage === 'function') {
-    window.writeWordsToStorage(projected === cloudWords ? normalized : cloudWords, 'normal', uid);
+    window.writeWordsToStorage(normalized, 'normal', uid);
   }
   const needsFullRender =
     wordsSnapshotNeedsFullRender(prev, normalized) ||
@@ -257,7 +250,7 @@ function clearInputs() {
 async function saveActiveWordToCloud(word) {
   if (isCustomWorldView()) {
     return window.saveCustomWorldWordToCloud
-      ? await window.saveCustomWorldWordToCloud(activeCustomWorldId, word, { propagate: true })
+      ? await window.saveCustomWorldWordToCloud(activeCustomWorldId, word)
       : null;
   }
   return window.saveWordToCloud
@@ -296,16 +289,7 @@ async function updateActiveWordInCloud(id, data, context = captureDictionaryWrit
   if (context.owner === 'guest') return true;
   const update = context.worldId ? window.updateCustomWorldDictionaryWordInCloud : window.updateDictionaryWordInCloud;
   if (typeof update !== 'function') throw Object.assign(new Error('Dictionary writer unavailable.'), { code: 'dictionary/unavailable' });
-  const sync = window.LootLinguaDictionarySync;
-  const word = window.words.find(row => String(row.id) === String(id));
-  const defer = () => { sync.enqueue('edit', context.worldId, word, data); return { pending: true }; };
-  if (sync && word && (sync.unavailable() || String(id).startsWith('pending-word-'))) return defer();
-  let saved;
-  try { saved = await (context.worldId ? update(context.worldId, id, data) : update(id, data)); }
-  catch (error) {
-    if (word && sync?.temporary(error) && isDictionaryWriteContextCurrent(context)) return defer();
-    throw error;
-  }
+  const saved = await (context.worldId ? update(context.worldId, id, data) : update(id, data));
   if (saved !== true) throw Object.assign(new Error('Dictionary write was not acknowledged.'), { code: 'dictionary/save-failed' });
   return true;
 }
@@ -340,29 +324,14 @@ async function restoreExistingDictionaryWord(existingWord, incomingWord, sourceT
   let result = null;
   if (hasSignedInUser()) {
     if (!window.upsertUserWordWithSource) throw new Error('Dictionary restoration unavailable.');
-    const sync = window.LootLinguaDictionarySync;
-    let deferred = sync?.unavailable();
-    try {
-      if (!deferred) {
-        result = await window.upsertUserWordWithSource({
-          word: { ...incomingWord, id: existingWord.id },
-          existingWordId: existingWord.id,
-          source: { type: sourceType },
-          restoreHidden: true,
-          personalDictionaryState: 'active',
-          operationId: `${sourceType}:restore`,
-        });
-      }
-    } catch (error) {
-      if (!sync?.temporary(error) || !isDictionaryWriteContextCurrent(context)) throw error;
-      deferred = true;
-    }
-    if (deferred && isDictionaryWriteContextCurrent(context)) {
-      const word = { ...existingWord, meaning: existingWord.meaning || incomingWord.meaning,
-        example: existingWord.example || incomingWord.example, category: existingWord.category || incomingWord.category };
-      sync.restoreWord(word, sourceType);
-      result = { wordId: existingWord.id, pending: true };
-    }
+    result = await window.upsertUserWordWithSource({
+      word: { ...incomingWord, id: existingWord.id },
+      existingWordId: existingWord.id,
+      source: { type: sourceType },
+      restoreHidden: true,
+      personalDictionaryState: 'active',
+      operationId: `${sourceType}:restore`,
+    });
     if (!isDictionaryWriteContextCurrent(context)) throw Object.assign(new Error('Dictionary context changed.'), { code: 'dictionary/context-changed' });
     if (!result?.wordId || result.failed) throw new Error('Dictionary restoration was not acknowledged.');
   } else {
@@ -387,7 +356,7 @@ async function restoreExistingDictionaryWord(existingWord, incomingWord, sourceT
         : (incomingWord.category || word.category || 'عام'),
     }
     : word);
-  try { if (!result.pending) persistDictionary(); }
+  try { persistDictionary(); }
   catch (error) {
     if (context.owner === 'guest') {
       const stored = readWordsFromStorage('normal', 'guest');
@@ -584,7 +553,7 @@ window.addWord = async function() {
   const operation = { key };
   window.__dictionarySaveInFlight = operation;
   const btn = document.getElementById('addBtn');
-  let savedWord = null, beforeWords = null, persisted = false, pendingCloud = false;
+  let savedWord = null, beforeWords = null, persisted = false;
   try {
     const w = document.getElementById('wordInput').value.trim();
     const m = document.getElementById('meaningInput').value.trim();
@@ -597,10 +566,8 @@ window.addWord = async function() {
     btn.disabled = true;
     btn.setAttribute('aria-busy', 'true');
     btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> جارٍ الحفظ…';
-    const sync = window.LootLinguaDictionarySync;
-    if (!editingId && !sync?.unavailable() && await window.LootLinguaDictionaryPages?.requireComplete({ personal: !context.worldId }) === false &&
-        !sync?.unavailable()) return false;
-    if (!isDictionaryWriteContextCurrent(context) || !sameDraft()) return false;
+    if (await window.LootLinguaDictionaryPages?.requireComplete({ personal: !context.worldId }) === false ||
+        !isDictionaryWriteContextCurrent(context) || !sameDraft()) return false;
     if (editingId) {
       const existing = window.words.find(word => String(word.id) === String(editingId));
       if (!existing) throw new Error('Dictionary word no longer exists.');
@@ -608,11 +575,7 @@ window.addWord = async function() {
       if (lifecycle && lifecycle.wordKeyOf(existing) !== lifecycle.normalizeIdentity(w).wordKey) {
         throw Object.assign(new Error('Word identity changed.'), { code: 'dictionary/identity-change' });
       }
-      const oldWord = window.words.find(word => String(word.id) === String(editingId));
-      const data = { meaning: m, example: ex, category: c, ...(oldWord?.word === w ? {} : { word: w }) };
-      if (!oldWord || Object.entries(data).some(([field, value]) => String(oldWord[field] ?? '') !== value)) {
-        pendingCloud = (await updateActiveWordInCloud(editingId, data, context))?.pending === true;
-      }
+      await updateActiveWordInCloud(editingId, { word: w, meaning: m, example: ex, category: c }, context);
       if (!isDictionaryWriteContextCurrent(context)) return false;
       beforeWords = [...window.words];
       window.words = window.words.map(word => String(word.id) === String(editingId)
@@ -624,23 +587,12 @@ window.addWord = async function() {
       if (existing && !context.worldId) {
         const restored = await restoreExistingDictionaryWord(existing, { word: w, meaning: m, example: ex, category: c }, 'manual');
         if (!restored || !isDictionaryWriteContextCurrent(context)) return false;
-        pendingCloud = restored.pending === true;
         savedWord = window.words.find(word => String(word.id) === String(existing.id));
       } else {
         const newWord = applyKnownSharedMastery({ id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, word: w, meaning: m, example: ex, category: c, starred: false, forgetCount: 0, xpValue: 0, order: 0, createdAt: new Date().toISOString() });
         if (context.owner !== 'guest') {
-          let realId;
-          let deferred = sync?.unavailable();
-          try { if (!deferred) realId = await saveActiveWordToCloud(newWord); }
-          catch (error) {
-            if (!sync?.temporary(error) || !isDictionaryWriteContextCurrent(context)) throw error;
-            deferred = true;
-          }
+          const realId = await saveActiveWordToCloud(newWord);
           if (!isDictionaryWriteContextCurrent(context)) return false;
-          if (deferred && sync) {
-            realId = sync.enqueue('add', context.worldId, newWord).id;
-            pendingCloud = true;
-          }
           if (typeof realId !== 'string' || !realId.trim()) throw new Error('Dictionary write was not acknowledged.');
           newWord.id = realId;
         }
@@ -650,7 +602,7 @@ window.addWord = async function() {
     }
     persisted = context.owner !== 'guest';
     renderLimit = 20;
-    try { if (pendingCloud) render(); else saveAndRender(); persisted = true; }
+    try { saveAndRender(); persisted = true; }
     catch (error) {
       if (!persisted) {
         const stored = context.worldId ? readCustomWorldWordsFromStorage(context.worldId, context.owner) : readWordsFromStorage('normal', context.owner);
@@ -856,9 +808,6 @@ async function confirmDeleteWords(ids, {
     .map(id => window.words.find(w => String(w.id) === id))
     .filter(Boolean);
   if (!wordsToDelete.length) return;
-  const context = captureDictionaryWriteContext();
-  const dictionarySync = window.LootLinguaDictionarySync;
-  let deferPersonal = Boolean(dictionarySync?.unavailable() && !context.worldId && context.owner !== 'guest');
 
   pendingDeleteId = uniqueIds[0];
   const deleteCustomWorldId = isCustomWorldView() ? String(activeCustomWorldId) : null;
@@ -872,38 +821,30 @@ async function confirmDeleteWords(ids, {
   const sourceSummaryById = new Map();
   const privateImpactById = new Map();
   const dispositionIdSet = new Set(privateDispositionIds.map(String));
-  let deferPrivate = Boolean(deleteCustomWorldId && hasSignedInUser() && dictionarySync?.unavailable());
   if (deleteCustomWorldId && hasSignedInUser()) {
     try {
-      const impacts = await Promise.all(wordsToDelete.map(async word => {
-        const wordId = String(word.id);
-        if (dispositionIdSet.has(wordId)) return null;
-        const pending = dictionarySync?.pendingPrivateRemoval(context.owner, deleteCustomWorldId, wordId);
-        if (pending?.reason === 'private-disposition') {
-          deferPrivate = true;
-          return { wordId, requiresDisposition: true, ...pending.rejectionData };
-        }
-        if (deferPrivate || wordId.startsWith('pending-word-')) return null;
-        return { wordId, ...(await window.getPrivateWorldRemovalImpact?.(deleteCustomWorldId, word)) };
-      }));
-      if (!isDictionaryWriteContextCurrent(context)) return;
-      for (const impact of impacts.filter(Boolean)) privateImpactById.set(impact.wordId, impact);
-      const requiringDisposition = impacts.filter(impact => impact?.requiresDisposition);
-      if (requiringDisposition.length) {
-        showPrivateMembershipDisposition(wordsToDelete, requiringDisposition, uniqueIds, fromBulk);
+      const impacts = await Promise.all(wordsToDelete.map(async (word) => ({
+        wordId: String(word.id),
+        ...(await window.getPrivateWorldRemovalImpact?.(deleteCustomWorldId, word)),
+      })));
+      impacts.forEach((impact) => privateImpactById.set(impact.wordId, impact));
+      const requiringDisposition = impacts.filter((impact) => impact.requiresDisposition);
+      if (!privateDisposition && requiringDisposition.length) {
+        showPrivateMembershipDisposition(
+          wordsToDelete,
+          requiringDisposition,
+          uniqueIds,
+          fromBulk
+        );
         return;
       }
     } catch (error) {
-      if (!isDictionaryWriteContextCurrent(context)) return;
-      if (dictionarySync?.temporary(error)) deferPrivate = true;
-      else {
-        showToast('تعذر التحقق من عضوية الكلمات. لم نغيّر هذا العالم.', 'danger', 5200);
-        pendingDeleteId = null;
-        return;
-      }
+      showToast('تعذر التحقق من عضوية الكلمات. لم نغيّر هذا العالم.', 'danger', 5200);
+      pendingDeleteId = null;
+      return;
     }
   }
-  if (!deleteCustomWorldId && hasSignedInUser() && !deferPersonal) {
+  if (!deleteCustomWorldId && hasSignedInUser()) {
     try {
       const summaries = await Promise.all(wordsToDelete.map((word) =>
         window.getUserWordSourceSummary?.(word) || Promise.resolve({ hasJourneySource: false })
@@ -915,20 +856,13 @@ async function confirmDeleteWords(ids, {
         }
       });
     } catch (error) {
-      if (dictionarySync?.temporary(error)) deferPersonal = true;
-      else {
-        showToast('تعذر التحقق من ارتباط الكلمة بالرحلة. لم نغيّر قاموسك.', 'danger', 5200);
-        pendingDeleteId = null;
-        return;
-      }
+      showToast('تعذر التحقق من ارتباط الكلمة بالرحلة. لم نغيّر قاموسك.', 'danger', 5200);
+      pendingDeleteId = null;
+      return;
     }
   }
   const journeyLinkedCount = [...actionById.values()].filter((action) => action === 'hide').length;
   configureDeleteModal(wordsToDelete, journeyLinkedCount);
-  if (deferPrivate) {
-    const copy = document.querySelector('#deleteModal .modal-content p');
-    if (copy) copy.textContent = 'سنحفظ طلب الإزالة على هذا الجهاز. إذا احتاجت الكلمة اختيارًا إضافيًا، ستظهر مجددًا لتحدّد مصيرها.';
-  }
 
   document.getElementById('deleteConfirmBtn').onclick = async function() {
     hideModal('deleteModal');
@@ -942,22 +876,10 @@ async function confirmDeleteWords(ids, {
     });
 
     setTimeout(async () => {
-      if (!isDictionaryWriteContextCurrent(context)) return;
       const results = await Promise.all(uniqueIds.map(async (id) => {
         const action = actionById.get(id) || 'delete';
         const word = wordsToDelete.find((item) => String(item.id) === id);
-        const disposition = dispositionIdSet.has(id) ? privateDisposition : '';
-        const queueRemoval = () => {
-          if (deleteCustomWorldId) dictionarySync.removePrivate(context.owner, deleteCustomWorldId, word, disposition);
-          else dictionarySync.enqueue('remove', '', word);
-          return { id, action: 'delete', ok: true, pending: true };
-        };
         try {
-          if (deleteCustomWorldId && dictionarySync && (deferPrivate || id.startsWith('pending-word-') ||
-              dictionarySync.pendingPrivateRemoval(context.owner, deleteCustomWorldId, id))) return queueRemoval();
-          if (deferPersonal || (!deleteCustomWorldId && id.startsWith('pending-word-') && dictionarySync)) {
-            return queueRemoval();
-          }
           if (action === 'hide' && typeof window.hideUserWordFromDictionary !== 'function') {
             const unavailable = new Error('Dictionary visibility service is unavailable.');
             unavailable.code = 'word-lifecycle/visibility-unavailable';
@@ -972,17 +894,11 @@ async function confirmDeleteWords(ids, {
               sourceSummaryById.get(id),
               deleteCustomWorldId ? {
                 impact: privateImpactById.get(id),
-                disposition,
-                propagate: true,
+                disposition: dispositionIdSet.has(id) ? privateDisposition : '',
               } : {}
             );
-          return { id, action, ok: action === 'hide' || deleteCustomWorldId ? Boolean(result) : result === true };
+          return { id, action, ok: action === 'hide' ? Boolean(result) : result === true };
         } catch (error) {
-          if (dictionarySync && isDictionaryWriteContextCurrent(context) &&
-              (dictionarySync.temporary(error) || error?.code === 'word-lifecycle/disposition-required')) {
-            try { return queueRemoval(); }
-            catch (failure) { return { id, action, ok: false, error: failure }; }
-          }
           console.error('[Dictionary] word removal operation failed.', {
             operation: action,
             wordId: id,
@@ -1032,7 +948,6 @@ async function confirmDeleteWords(ids, {
       const hideSet = new Set(successful
         .filter((result) => result.action === 'hide')
         .map((result) => result.id));
-      if (context.owner !== (window.auth?.currentUser?.uid || 'guest') || context.generation !== (Number(window.__lootlinguaAuthGeneration) || 0)) return;
       const stillInDeleteScope = getActiveDictionaryStorageScope() === deleteScopeKey;
       if (stillInDeleteScope) {
         window.words = window.words
@@ -1040,11 +955,10 @@ async function confirmDeleteWords(ids, {
           .map((word) => hideSet.has(String(word.id))
             ? { ...word, hiddenFromDictionary: true, hiddenFromDictionaryAt: new Date().toISOString() }
             : word);
-        if (!successful.some(result => result.pending)) persistDictionary();
+        persistDictionary();
       } else if (deleteCustomWorldId) {
-        const confirmed = new Set(successful.filter(result => !result.pending).map(result => result.id));
         const stored = readCustomWorldWordsFromStorage(deleteCustomWorldId)
-          .filter(w => !confirmed.has(String(w.id)));
+          .filter(w => !deleteSet.has(String(w.id)));
         writeCustomWorldWordsToStorage(deleteCustomWorldId, reindexWordOrder(stored));
       } else {
         const stored = readWordsFromStorage('normal')
@@ -1059,7 +973,7 @@ async function confirmDeleteWords(ids, {
       if (currentView === 'starred') renderStarredWords();
       else if (stillInDeleteScope) render();
       refreshFeatureUnlockUI();
-      if (!failed.length && !successful.some(result => result.pending)) {
+      if (!failed.length) {
         if (successful.length === 1 && successful[0].action === 'hide') {
           const word = wordsToDelete[0];
           showToast(`أُخفيت كلمة ”${word.word || word.text}“ من قائمة قاموسك. ستظل تظهر في المراجعات والاختبارات.`, 'success', 5200);
@@ -1120,27 +1034,13 @@ window.toggleStar = async function(id, event) {
   paint(next);
   let persisted = false, updatedWord = null;
   try {
-    const pendingCloud = (await updateActiveWordInCloud(id, { starred: next }, context))?.pending === true;
+    await updateActiveWordInCloud(id, { starred: next }, context);
     if (!isDictionaryWriteContextCurrent(context)) return false;
     updatedWord = window.words.find(item => String(item.id) === String(id));
     if (!updatedWord) return false;
     updatedWord.starred = next;
     persisted = context.owner !== 'guest';
-    try {
-      if (currentView === 'starred' && context.owner !== 'guest') {
-        const favorites = window.__lootlinguaStarredViewSource;
-        if (!pendingCloud && favorites?.owner === context.owner) {
-          if (next) favorites.words.set(String(id), { ...updatedWord });
-          else favorites.words.delete(String(id));
-        }
-        if (!pendingCloud) {
-          const store = window.LootLinguaDictionaryPages?.current(context.owner);
-          const known = store?.words().find(word => String(word.id) === String(id));
-          if (known) store.merge([{ ...known, starred: next }]);
-        }
-      } else if (!pendingCloud) persistDictionary();
-      persisted = true;
-    }
+    try { persistDictionary(); persisted = true; }
     catch (error) {
       if (!persisted) {
         const stored = context.worldId ? readCustomWorldWordsFromStorage(context.worldId, 'guest') : readWordsFromStorage('normal', 'guest');
@@ -1462,11 +1362,7 @@ window.submitSuggestionFromUI = async function(wordEnc, arEnc, gameEnc, ev) {
 
 async function addAiMeaningCore({ word, ar, pos, ex, game }, btn) {
   const context = captureDictionaryWriteContext();
-  const sync = window.LootLinguaDictionarySync;
-  if (!sync?.unavailable() && await window.LootLinguaDictionaryPages?.requireComplete({ personal: !context.worldId }) === false) {
-    if (!sync?.unavailable()) return;
-  }
-  if (!isDictionaryWriteContextCurrent(context)) return;
+  if (await window.LootLinguaDictionaryPages?.requireComplete({ personal: !context.worldId }) === false || !isDictionaryWriteContextCurrent(context)) return;
   if (!word || !ar) {
     pushNotification('بيانات ناقصة للإضافة', 'warning');
     return;
@@ -1494,7 +1390,7 @@ async function addAiMeaningCore({ word, ar, pos, ex, game }, btn) {
 
   try {
     if (existingWord && isDictionaryWordHidden(existingWord) && !isCustomWorldView()) {
-      const restored = await restoreExistingDictionaryWord(existingWord, {
+      await restoreExistingDictionaryWord(existingWord, {
         word,
         meaning: ar,
         example: ex || '',
@@ -1503,38 +1399,30 @@ async function addAiMeaningCore({ word, ar, pos, ex, game }, btn) {
       if (!isDictionaryWriteContextCurrent(context)) return;
       cloudAccepted = context.owner !== 'guest';
       if (isEditableDictionaryView()) render();
-      if (!restored?.pending) pushNotification(`تمت استعادة كلمة ”${word}“. تقدمها السابق محفوظ.`, 'success');
+      pushNotification(`تمت استعادة كلمة ”${word}“. كانت مرتبطة برحلة تعليمية، وتقدمها السابق محفوظ.`, 'success');
       added = true;
     } else if (window.auth?.currentUser) {
       const tempWord = applyKnownSharedMastery({ id: Date.now().toString(), word, meaning: ar, example: ex || '', category, starred: false, forgetCount: 0, xpValue: xpGain, createdAt: new Date().toISOString() });
-      let realId;
-      let deferred = sync?.unavailable();
-      try {
-        if (!deferred) realId = isCustomWorldView()
-          ? await saveActiveWordToCloud(tempWord)
-          : await window.saveWordToCloud?.(
+      const realId = isCustomWorldView()
+        ? await saveActiveWordToCloud(tempWord)
+        : await window.saveWordToCloud?.(
           tempWord.word,
           tempWord.category,
           tempWord.meaning,
           tempWord.example,
           tempWord.order ?? 0,
           { ...tempWord, lifecycleSource: { type: 'dictionary-search' } }
-          );
-      } catch (error) {
-        if (!sync?.temporary(error) || !isDictionaryWriteContextCurrent(context)) throw error;
-        deferred = true;
-      }
+        );
       if (!isDictionaryWriteContextCurrent(context)) return;
-      if (deferred) realId = sync.enqueue('add', context.worldId, tempWord, undefined, 'dictionary-search').id;
       if (typeof realId === 'string' && realId.trim()) {
         cloudAccepted = true;
         if (!window.words.some(item => String(item.id) === realId)) window.words.unshift(applyKnownSharedMastery({
           id: realId, word, meaning: ar, example: ex || '', category,
           starred: false, forgetCount: 0, xpValue: xpGain, createdAt: tempWord.createdAt,
         }));
-        if (!deferred) persistDictionary();
+        persistDictionary();
         if (isEditableDictionaryView()) render();
-        if (!deferred) pushNotification(`تمت الإضافة إلى ${getActiveDictionaryMessageLabel()}!`, 'success');
+        pushNotification(`تمت الإضافة إلى ${getActiveDictionaryMessageLabel()}!`, 'success');
         added = true;
       } else {
         throw new Error('Dictionary write was not acknowledged.');
@@ -2642,29 +2530,22 @@ function mergeImportedWords(importedWords) {
   return toAdd;
 }
 
-async function uploadImportedWordsToCloud(words, context = captureDictionaryWriteContext()) {
-  const result = { uploaded: 0, pending: 0, failed: 0 };
-  if (context.owner === 'guest' || !words.length) return result;
-  const sync = window.LootLinguaDictionarySync;
-  let deferred = sync?.unavailable();
+async function uploadImportedWordsToCloud(words) {
+  const result = { uploaded: 0, failed: 0 };
+  if (!window.auth?.currentUser || !words.length) return result;
   for (const item of words) {
-    if (!isDictionaryWriteContextCurrent(context)) break;
     try {
-      let realId;
-      try { if (!deferred) realId = await saveActiveWordToCloud(item); }
-      catch (error) {
-        if (!sync?.temporary(error)) throw error;
-        deferred = true;
+      const realId = await saveActiveWordToCloud(item);
+      if (!realId) {
+        result.failed++;
+        continue;
       }
-      if (!isDictionaryWriteContextCurrent(context)) break;
-      if (deferred) realId = sync.enqueue('add', context.worldId, item).id;
-      if (!realId) throw new Error('Dictionary import was not acknowledged.');
       item.id = realId;
-      if (deferred) result.pending++;
-      else result.uploaded++;
-    } catch (error) {
-      console.warn('import upload:', error?.code || error?.name);
-      window.words = window.words.filter(word => word !== item);
+      const idx = window.words.findIndex((w) => normalizeWord(w.word) === normalizeWord(item.word));
+      if (idx >= 0) window.words[idx].id = realId;
+      result.uploaded++;
+    } catch (err) {
+      console.warn('import upload:', err);
       result.failed++;
     }
   }
@@ -2677,7 +2558,6 @@ function finalizeJsonImport(ctx, uploadResult) {
   const totalXp = ctx.totalXp || 0;
   const uploaded = uploadResult?.uploaded || 0;
   const failed = uploadResult?.failed || 0;
-  const pending = uploadResult?.pending || 0;
 
   evaluateTitleUnlocks(false);
   window.__suppressUnlockNotices = true;
@@ -2693,10 +2573,9 @@ function finalizeJsonImport(ctx, uploadResult) {
   let toastParts = [`تم استيراد ${added} كلمة`];
   if (skipped > 0) toastParts.push(`تجاوزنا ${skipped} مكررة`);
   if (uploaded > 0) toastParts.push(`رُفع ${uploaded} إلى السحابة`);
-  if (pending > 0) toastParts.push(`حُفظت ${pending} على الجهاز بانتظار المزامنة`);
-  if (failed > 0) toastParts.push(`تعذّر حفظ ${failed} كلمة. يمكنك إعادة استيرادها`);
+  if (failed > 0) toastParts.push(`تعذر رفع ${failed} وبقيت محفوظة محليًا`);
   if (totalXp > 0) toastParts.push(`+${totalXp} XP`);
-  showToast(toastParts.join(' — '), failed > 0 ? 'warning' : pending ? 'info' : 'success', 5600, {
+  showToast(toastParts.join(' — '), failed > 0 ? 'warning' : 'success', 5600, {
     importance: 'multi-result',
     partialFailure: failed > 0,
     resultCount: added + skipped,
@@ -2757,12 +2636,7 @@ window.exportData = async function() {
 window.importData = async function(event) {
   const file = event.target.files?.[0];
   if (!file) return;
-  const context = captureDictionaryWriteContext();
-  const sync = window.LootLinguaDictionarySync;
-  if (!sync?.unavailable() && await window.LootLinguaDictionaryPages?.requireComplete({ personal: !context.worldId }) === false) {
-    if (!sync?.unavailable()) return;
-  }
-  if (!isDictionaryWriteContextCurrent(context)) return;
+  if (await window.LootLinguaDictionaryPages?.requireComplete({ personal: !isCustomWorldView() }) === false) return;
   event.target.value = '';
 
   if (!rateLimit('jsonImport', 5, 60000)) {
@@ -2786,7 +2660,6 @@ window.importData = async function(event) {
     return;
   }
 
-  if (!isDictionaryWriteContextCurrent(context)) return;
   const toAdd = mergeImportedWords(importedWords);
   if (!toAdd.length) {
     showToast('ما في كلمات جديدة — إما كلها موجودة عندك أو مكررة بالملف.');
@@ -2817,9 +2690,9 @@ window.importData = async function(event) {
   try {
     window.words = [...toAdd, ...window.words];
 
-    const uploadResult = await uploadImportedWordsToCloud(toAdd, context);
-    if (!isDictionaryWriteContextCurrent(context)) return;
-    if (!uploadResult.pending) persistDictionary();
+    const uploadResult = await uploadImportedWordsToCloud(toAdd);
+
+    persistDictionary();
     renderLimit = 20;
     render();
 
@@ -2831,7 +2704,6 @@ window.importData = async function(event) {
   } finally {
     window.__jsonImportBatchActive = false;
     window.__suppressUnlockNotices = false;
-    window.__suppressCloudWordsSnapshot = false;
   }
 };
 
