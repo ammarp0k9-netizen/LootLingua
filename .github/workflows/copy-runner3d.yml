@@ -1,0 +1,53 @@
+
+name: Copy runner3d from test1
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout LootLingua
+        uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - name: Get source repository
+        run: |
+          git clone --depth 1 --branch main \
+            https://github.com/ammarp0k9-netizen/test1.git _source_repo
+
+      - name: Copy runner3d folder
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test -d "_source_repo/js/runner3d" || {
+            echo "Folder js/runner3d not found!"
+            exit 1
+          }
+
+          mkdir -p js
+          cp -a "_source_repo/js/runner3d" js/
+
+          rm -rf _source_repo
+
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add js/runner3d
+
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+            exit 0
+          fi
+
+          git commit -m "Copy runner3d from test1"
+          git push origin HEAD:main
