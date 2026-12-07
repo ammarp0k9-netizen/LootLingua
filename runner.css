@@ -46,7 +46,7 @@
 .llr-status:empty { display: none; }
 .llr-status[data-tone="wrong"] { background: #3c1823eb; color: #ffd0c5; }
 .llr-status[data-tone="hint"] { background: #092432ee; color: #ffe5ac; border: 1px solid #b99b60; }
-.llr-screen { position: absolute; z-index: 5; inset: 0; padding: clamp(16px,4vw,40px); display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 14px; text-align: center; direction: rtl; background: linear-gradient(#05131ee8,#0a2535eb); overflow-y: auto; }
+.llr-screen { position: absolute; z-index: 5; inset: 0; padding: clamp(16px,4vw,40px); display: flex; flex-direction: column; justify-content: safe center; align-items: center; gap: 14px; text-align: center; direction: rtl; background: linear-gradient(#05131ee8,#0a2535eb); overflow-y: auto; }
 .llr-screen-kicker { color: #79daca; letter-spacing: .25em; font-size: 10px; }
 .llr-screen h2 { margin: 0; color: #f7d796; font-size: clamp(24px,5vw,42px); line-height: 1.2; }
 .llr-screen p { max-width: 420px; margin: 0; color: #c6dcd9; font-size: 14px; line-height: 1.8; }
@@ -110,3 +110,79 @@
 @media (max-width: 360px) { .llr-brand small { font-size: 8px; letter-spacing: .08em; } .llr-header .llr-brand strong { font-size: 13px; } .llr-header .llr-icon-button { padding-inline: 7px; font-size: 11px; } }
 @media (max-width: 560px) { .llr-overlay { padding: 5px; } .llr-game { height: calc(100dvh - 10px); padding: 8px; gap: 7px; border-radius: 15px; } .llr-brand strong { font-size: 16px; } .llr-header { gap: 5px; } .llr-icon-button { padding: 7px 10px; } .llr-hud { inset: 9px 7px auto; } .llr-hud span { font-size: 11px; padding: 5px 7px; } .llr-screen { gap: 12px; } .llr-screen p { font-size: 13px; } .llr-challenge { top: 48px; } }
 @media (max-height: 480px) and (orientation: landscape) { .llr-game { width: 100%; height: calc(100dvh - 10px); padding: 6px; grid-template-columns: minmax(0,1fr) 108px; grid-template-rows: auto minmax(0,1fr); gap: 5px; } .llr-header { grid-column: 1/-1; } .llr-viewport { grid-column: 1; grid-row: 2; } .llr-controls { grid-column: 2; grid-row: 2; grid-template-columns: repeat(2,minmax(0,1fr)); } .llr-hint { display: none; } .llr-screen { gap: 7px; padding: 10px; } .llr-screen h2 { font-size: 22px; } .llr-screen p { font-size: 11px; } .llr-tutorial { display: none; } .llr-challenge { top: 40px; padding: 4px; } .llr-challenge strong { font-size: 20px; } }
+/* The scene owns the available viewport; controls float in its safe upper edge. */
+.llr-game { display:block; width:min(100%,1040px); height:min(900px,calc(100dvh - 24px)); padding:0; isolation:isolate; }
+.llr-viewport { width:100%; height:100%; border:0; border-radius:inherit; }
+.llr-header { position:absolute; z-index:10; inset:12px 14px auto; pointer-events:none; }
+.llr-header > button { pointer-events:auto; width:42px; min-width:42px; height:42px; padding:0; font:700 21px/1 system-ui; background:#092330b8; border-color:#bad6cf55; backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }
+.llr-brand { text-align:start; text-shadow:0 2px 9px #000; }
+.llr-brand strong { font-size:15px; }
+.llr-brand small { font-size:8px; }
+.llr-hud { top:66px; }
+.llr-challenge { top:106px; }
+.llr-hint { position:absolute; bottom:8px; inset-inline:12px; pointer-events:none; padding:4px 8px; border-radius:8px; color:#e1efeb; background:#05131d99; }
+.llr-screen { padding-block-start:86px; padding-block-end:40px; }
+.llr-map-screen { padding-block-start:72px; }
+.llr-exit-button { margin-block-start:12px; padding:12px 22px; border:1px solid #dd9f8555; border-radius:12px; background:#9c53431c; color:#efc5b7; font:700 13px/1.5 inherit; cursor:pointer; }
+.llr-pause-help { font-size:12px!important; color:#a4bdbb!important; }
+.llr-pickup-notice { position:absolute; z-index:4; inset:auto 6% 48px; margin:0 auto; max-width:470px; padding:12px 16px; border:1px solid #e3bf7180; border-radius:14px; background:#122d36ee; color:#ffe5a9; font:700 13px/1.7 inherit; text-align:center; direction:rtl; pointer-events:none; }
+.llr-map-notice { top:104px; }
+@media(max-width:900px) and (pointer:coarse), (max-width:560px) {
+  .llr-overlay { padding:0; }
+  .llr-game { width:100%; height:100dvh; max-height:none; border:0; border-radius:0; }
+  .llr-header { top:max(10px,env(safe-area-inset-top)); left:max(12px,env(safe-area-inset-left)); right:max(12px,env(safe-area-inset-right)); }
+  .llr-hud { top:calc(60px + env(safe-area-inset-top)); }
+  .llr-challenge { top:calc(102px + env(safe-area-inset-top)); }
+  .llr-hint { bottom:max(6px,env(safe-area-inset-bottom)); font-size:9px; }
+  .llr-screen { padding-top:calc(76px + env(safe-area-inset-top)); padding-bottom:calc(40px + env(safe-area-inset-bottom)); }
+}
+.llr-game:fullscreen { width:100%; height:100%; max-height:none; border:0; border-radius:0; }
+@media(max-height:480px) and (orientation:landscape) {
+  .llr-header { inset-block-start:max(6px,env(safe-area-inset-top)); }
+  .llr-brand { display:none; }
+  .llr-header { justify-content:flex-start; }
+  .llr-hud { top:8px; left:120px; right:120px; }
+  .llr-challenge { top:46px; left:24%; right:24%; }
+  .llr-screen { padding:55px 18px 18px; }
+}
+@media(prefers-reduced-motion:reduce) { .llr-header > button { backdrop-filter:none; -webkit-backdrop-filter:none; } }
+
+/* The camera composes against the actual viewport in landscape and portrait. */
+.runner-overlay.llr-overlay {position:fixed;inset:0;display:block;padding:0;width:100%;height:100%;max-width:none;margin:0;}
+.llr-overlay .llr-game {width:100%;max-width:none;height:100%;height:100dvh;max-height:none;border:0;border-radius:0;}
+.llr-scene-surface {position:relative;isolation:isolate;width:100%;height:100%;overflow:hidden;background:linear-gradient(var(--world-sky,#75a4b6),var(--world-fog,#f1cfad) 56%);}
+.llr-scene-surface::before {content:"";position:absolute;inset:0;pointer-events:none;opacity:var(--night,0);background:radial-gradient(circle at 76% 13%,#e9ead5 0 1.6vmin,transparent 1.8vmin),linear-gradient(#202f53,#465b7a 47%,#a18582);}
+.llr-scene-surface[data-biome=classic] {background:radial-gradient(circle at 32% 17%,#fff3c6 0 2.9vmin,transparent 5vmin),linear-gradient(#75a4b6,#f1cfad 55%);}
+.llr-scene-surface .llr-canvas {position:absolute;inset:0;width:100%;height:100%;max-width:none;border:0;border-radius:0;}
+.llr-viewport>.llr-scene-surface {position:absolute;inset:0;}
+.llr-picker-stage {height:clamp(100px,28dvh,240px);touch-action:none;}
+.llr-preview-expand,.llr-preview-rotate {position:absolute;z-index:2;bottom:6px;left:6px;padding:5px 9px;background:#102b35ed;border:1px solid #658383;border-radius:7px;color:#fff4d7;cursor:pointer;}
+.llr-preview-rotate {left:auto;right:6px;}
+.llr-expanded {width:min(100%,1080px);}
+.llr-expanded .llr-picker-stage {height:clamp(160px,52dvh,580px);}
+.llr-demo-stage {width:min(100%,650px);height:clamp(160px,32dvh,300px);justify-self:center;overflow:hidden;border-radius:8px;}
+.llr-hint {display:none;}
+.llr-game .llr-gate-labels {top:clamp(170px,23dvh,230px);max-width:580px;margin:auto;}
+@media(max-height:480px){.llr-game .llr-gate-labels{top:110px;}.llr-picker-stage{height:100px;}}
+#magnet-meter{position:absolute;bottom:max(7vh,calc(env(safe-area-inset-bottom) + 14px));left:max(14px,env(safe-area-inset-left));width:48px;height:48px;border-radius:12px;background:#25363ded;pointer-events:none}
+#magnet-meter canvas{position:absolute;inset:5px;width:38px;height:38px}
+#magnet-meter svg{position:absolute;inset:0;width:100%;height:100%;fill:none;stroke-width:3;stroke-linecap:round}
+#magnet-meter .track{stroke:#705c60}#magnet-time{stroke:#ffb0a0}
+#magnet-meter.expiring canvas,#magnet-meter.expiring svg{animation:magnet-warning .65s ease-in-out infinite alternate}
+@keyframes magnet-warning{to{opacity:.52}}
+@media(prefers-reduced-motion:reduce){#magnet-meter.expiring canvas,#magnet-meter.expiring svg{animation:none}#magnet-meter.expiring{outline:2px solid #ffe6bc}}
+
+/* Fixed HUD surfaces avoid sampling the changing WebGL image for a live blur. */
+.llr-header > .llr-icon-button {backdrop-filter:none;-webkit-backdrop-filter:none;background:#112c36ed;}
+body.llr-round-active > [inert]:not(.llr-overlay) {content-visibility:hidden;}
+body.llr-round-active > [inert] *,body.llr-round-active > [inert]::before,body.llr-round-active > [inert]::after {animation-play-state:paused!important;}
+.llr-quality-choice {display:flex;align-items:center;justify-content:center;gap:.65em;font-size:14px;}
+.llr-quality-choice select {font:inherit;color:#fff0cc;background:#15333d;border:1px solid #648185;border-radius:7px;padding:.3em .6em;}
+
+/* The question and its lane choices share one layout even when definitions wrap. */
+.llr-game .llr-challenge {inset:clamp(51px,8dvh,74px) 8px auto;margin-inline:auto;width:min(540px,calc(100% - 16px));padding:6px 8px;gap:3px;background:#214447f2;border-color:#c8ac74;}
+.llr-challenge strong {font-size:clamp(17px,3.3vmin,24px);line-height:1.1;}
+.llr-game .llr-challenge .llr-gate-labels {position:static;margin:0;max-width:none;align-items:stretch;gap:4px;}
+.llr-challenge .llr-gate-label {min-width:0;min-height:24px;padding:3px 5px;border:1px solid transparent;border-radius:5px;background:#416768;color:#fffbeb;font-size:clamp(11px,1.8vmin,15px);line-height:1.3;}
+.llr-challenge .llr-gate-label.is-selected {border-color:#ffd38a;box-shadow:inset 0 0 0 1px #ffd38a;}
+.llr-viewport:has(.llr-challenge:not([hidden])) .llr-hud {top:auto;bottom:max(9px,env(safe-area-inset-bottom));}
